@@ -41,10 +41,12 @@ export class CubePointerInteraction {
   private scene: CubeScene;
   private domElement: HTMLElement;
   private onPhysicalMove: (moveId: MoveId) => void;
+  private onPickScatteredCubie?: (cubieId: number) => void;
   private raycaster = new THREE.Raycaster();
   private ndc = new THREE.Vector2();
 
   private dragState: DragHitState | null = null;
+  private sweepingScatteredPointerId: number | null = null;
   private lastWheelTime = 0;
   private enabled = true;
 
@@ -52,10 +54,12 @@ export class CubePointerInteraction {
     scene: CubeScene,
     domElement: HTMLElement,
     onPhysicalMove: (moveId: MoveId) => void,
+    onPickScatteredCubie?: (cubieId: number) => void,
   ) {
     this.scene = scene;
     this.domElement = domElement;
     this.onPhysicalMove = onPhysicalMove;
+    this.onPickScatteredCubie = onPickScatteredCubie;
     this.bindEvents();
   }
 
@@ -75,6 +79,22 @@ export class CubePointerInteraction {
     this.raycaster.setFromCamera(this.ndc, this.scene.getCamera());
     const hits = this.raycaster.intersectObjects(this.scene.getPickableMeshes(), false);
     return hits.length > 0 ? hits[0] : null;
+  }
+
+  /** Raycasts scattered cubies during Smash mode for manual hand reassembly. */
+  public hitTestScatteredCubie(clientX: number, clientY: number): number | null {
+    if (this.scene.getPhysicsPhase() !== 'smashed') return null;
+    const rect = this.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+
+    this.ndc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this.ndc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+
+    this.raycaster.setFromCamera(this.ndc, this.scene.getCamera());
+    const hits = this.raycaster.intersectObjects(this.scene.getScatteredPickableMeshes(), false);
+    if (hits.length === 0) return null;
+    const id = hits[0].object.userData.cubieId;
+    return typeof id === 'number' ? id : null;
   }
 
   private extractHitInfo(hit: THREE.Intersection): {
@@ -164,8 +184,19 @@ export class CubePointerInteraction {
     const el = this.domElement;
 
     el.addEventListener('pointerdown', (e) => {
-      if (!this.enabled || this.scene.isSmashed()) return;
       if (e.button !== 0 && e.pointerType === 'mouse') return;
+
+      // Manual hand reassembly: click/tap (or sweep!) scattered cubies while smashed
+      if (this.scene.getPhysicsPhase() === 'smashed') {
+        const cubieId = this.hitTestScatteredCubie(e.clientX, e.clientY);
+        if (cubieId !== null) {
+          this.sweepingScatteredPointerId = e.pointerId;
+          this.onPickScatteredCubie?.(cubieId);
+        }
+        return;
+      }
+
+      if (!this.enabled || this.scene.isSmashed()) return;
 
       const hit = this.hitTestCube(e.clientX, e.clientY);
       if (!hit) return;
@@ -191,9 +222,24 @@ export class CubePointerInteraction {
     });
 
     el.addEventListener('pointermove', (e) => {
-      // Hover cursor hint: pointer over cube, grab over background
+      // Sweeping across scattered pieces while holding pointer down snaps them rapidly!
+      if (
+        this.sweepingScatteredPointerId === e.pointerId &&
+        this.scene.getPhysicsPhase() === 'smashed'
+      ) {
+        const cubieId = this.hitTestScatteredCubie(e.clientX, e.clientY);
+        if (cubieId !== null) {
+          this.onPickScatteredCubie?.(cubieId);
+        }
+        return;
+      }
+
+      // Hover cursor hint: pointer over cube or scattered cubies, grab over background
       if (!this.dragState && e.pointerType === 'mouse') {
-        const hovering = this.hitTestCube(e.clientX, e.clientY) !== null;
+        const hovering =
+          this.scene.getPhysicsPhase() === 'smashed'
+            ? this.hitTestScatteredCubie(e.clientX, e.clientY) !== null
+            : this.hitTestCube(e.clientX, e.clientY) !== null;
         el.style.cursor = hovering ? 'pointer' : 'grab';
         return;
       }
@@ -216,6 +262,9 @@ export class CubePointerInteraction {
     const endDrag = (e: PointerEvent) => {
       if (this.dragState && e.pointerId === this.dragState.pointerId) {
         this.dragState = null;
+      }
+      if (this.sweepingScatteredPointerId === e.pointerId) {
+        this.sweepingScatteredPointerId = null;
       }
     };
     el.addEventListener('pointerup', endDrag);

@@ -16,8 +16,10 @@ const CUBIE_SIZE = 0.96;
 const BASE_SPACING = 1.0;
 const MAX_EXPLODE_EXTRA = 0.56;
 const SMASH_GRAVITY = -26;
-const SMASH_FLOOR_Y = -3.0;
+const SMASH_FLOOR_Y = -2.6;
+const SMASH_ARENA_BOUND = 3.2;
 const REASSEMBLE_DURATION_MS = 560;
+const SINGLE_SNAP_DURATION_MS = 240;
 
 /** Crisp default WCA high-contrast speedcube color palette */
 export const DEFAULT_WCA_COLORS: Record<FaceColor, string> = {
@@ -47,6 +49,8 @@ interface SmashBody {
   startQuat: THREE.Quaternion;
   vel: THREE.Vector3;
   angVel: THREE.Vector3;
+  piecePhase: 'scattered' | 'snapping' | 'assembled';
+  snapElapsedMs: number;
 }
 
 type PhysicsPhase = 'normal' | 'smashed' | 'reassembling';
@@ -148,7 +152,7 @@ export class CubeScene {
   private physicsPhase: PhysicsPhase = 'normal';
   private smashBodies: SmashBody[] = [];
   private reassembleElapsedMs = 0;
-  private onSmashPhaseChange?: (phase: PhysicsPhase) => void;
+  private onSmashPhaseChange?: (phase: PhysicsPhase, assembled: number, total: number) => void;
 
   private bodyGeometry: THREE.BufferGeometry;
   private stickeredTileGeom: THREE.BufferGeometry;
@@ -184,7 +188,7 @@ export class CubeScene {
     initialState: CubeState,
     callbacks?: {
       onBasisChange?: (basis: ViewBasis) => void;
-      onSmashPhaseChange?: (phase: PhysicsPhase) => void;
+      onSmashPhaseChange?: (phase: PhysicsPhase, assembled: number, total: number) => void;
     },
   ) {
     this.container = container;
@@ -290,6 +294,62 @@ export class CubeScene {
 
   public getPickableMeshes(): THREE.Mesh[] {
     return this.pickableMeshes;
+  }
+
+  /** Returns only meshes belonging to cubies that are still scattered during Smash mode. */
+  public getScatteredPickableMeshes(): THREE.Mesh[] {
+    if (this.physicsPhase !== 'smashed') return [];
+    const scatteredIds = new Set<number>();
+    for (const b of this.smashBodies) {
+      if (b.piecePhase === 'scattered') scatteredIds.add(b.id);
+    }
+    return this.pickableMeshes.filter((m) => scatteredIds.has(m.userData.cubieId as number));
+  }
+
+  public getManualAssemblyProgress(): { assembled: number; total: number } {
+    const total = this.smashBodies.length || 26;
+    let assembled = 0;
+    for (const b of this.smashBodies) {
+      if (b.piecePhase !== 'scattered') assembled += 1;
+    }
+    return { assembled, total };
+  }
+
+  /** Manually snaps a single scattered cubie back into its exact slot on the Rubik's cube! */
+  public snapSingleCubie(cubieId: number): {
+    snapped: boolean;
+    assembled: number;
+    total: number;
+    allDone: boolean;
+  } {
+    if (this.physicsPhase !== 'smashed') {
+      return { snapped: false, assembled: 26, total: 26, allDone: true };
+    }
+    const body = this.smashBodies.find((b) => b.id === cubieId && b.piecePhase === 'scattered');
+    if (!body) {
+      const prog = this.getManualAssemblyProgress();
+      return { snapped: false, ...prog, allDone: prog.assembled >= prog.total };
+    }
+
+    const rec = this.cubieMeshes.get(body.id);
+    if (rec) {
+      body.startPos.copy(rec.group.position);
+      body.startQuat.copy(rec.group.quaternion);
+    }
+    body.piecePhase = 'snapping';
+    body.snapElapsedMs = 0;
+    body.vel.set(0, 0, 0);
+    body.angVel.set(0, 0, 0);
+
+    const prog = this.getManualAssemblyProgress();
+    this.onSmashPhaseChange?.('smashed', prog.assembled, prog.total);
+    this.markDirty();
+    return {
+      snapped: true,
+      assembled: prog.assembled,
+      total: prog.total,
+      allDone: prog.assembled >= prog.total,
+    };
   }
 
   public getCurrentSpacing(): number {
@@ -401,7 +461,7 @@ export class CubeScene {
     this.syncFromState(currentState);
   }
 
-  /** Physics explosion: scatters all 26 cubies outward with gravity and floor bounce! */
+  /** Physics explosion: scatters all 26 cubies outward within a visible bounded arena! */
   public smash(): void {
     if (this.physicsPhase === 'smashed') return;
     this.physicsPhase = 'smashed';
@@ -411,13 +471,12 @@ export class CubeScene {
       const homePos = rec.group.position.clone();
       const homeQuat = rec.group.quaternion.clone();
 
-      // Outward radial blast + upward pop + random chaos
       const dir = homePos.lengthSq() > 0.01 ? homePos.clone().normalize() : new THREE.Vector3(0, 1, 0);
-      const speed = 5.5 + Math.random() * 6.5;
+      const speed = 4.2 + Math.random() * 4.8;
       const vel = new THREE.Vector3(
-        dir.x * speed + (Math.random() - 0.5) * 4.5,
-        Math.abs(dir.y) * 5.2 + 3.5 + Math.random() * 5.0,
-        dir.z * speed + (Math.random() - 0.5) * 4.5,
+        dir.x * speed + (Math.random() - 0.5) * 3.4,
+        Math.abs(dir.y) * 4.6 + 3.2 + Math.random() * 4.2,
+        dir.z * speed + (Math.random() - 0.5) * 3.4,
       );
       const angVel = new THREE.Vector3(
         (Math.random() - 0.5) * 14,
@@ -433,15 +492,17 @@ export class CubeScene {
         startQuat: homeQuat.clone(),
         vel,
         angVel,
+        piecePhase: 'scattered',
+        snapElapsedMs: 0,
       });
     }
 
     this.cameraController.triggerShake(0.42, 420);
-    this.onSmashPhaseChange?.('smashed');
+    this.onSmashPhaseChange?.('smashed', 0, this.smashBodies.length);
     this.markDirty();
   }
 
-  /** Magnetically pulls all scattered cubies smoothly back to their exact pre-smash pose! */
+  /** Magnetically pulls all remaining scattered cubies smoothly back to their exact pre-smash pose! */
   public reassemble(): void {
     if (this.physicsPhase !== 'smashed') return;
     this.physicsPhase = 'reassembling';
@@ -454,7 +515,7 @@ export class CubeScene {
       body.startQuat.copy(rec.group.quaternion);
     }
 
-    this.onSmashPhaseChange?.('reassembling');
+    this.onSmashPhaseChange?.('reassembling', this.smashBodies.length, this.smashBodies.length);
     this.markDirty();
   }
 
@@ -619,6 +680,7 @@ export class CubeScene {
       group.position.set(cubie.x * spacing, cubie.y * spacing, cubie.z * spacing);
 
       const bodyMesh = new THREE.Mesh(this.bodyGeometry, bodyMat);
+      bodyMesh.userData.cubieId = cubie.id;
       if (isStickerless) {
         bodyMesh.scale.setScalar(0.94);
       }
@@ -633,6 +695,7 @@ export class CubeScene {
         const orient = FACE_ORIENTATIONS[face];
         const tileMat = this.resolveTileMaterial(face, color, cubie.x, cubie.y, cubie.z);
         const tile = new THREE.Mesh(tileGeom, tileMat);
+        tile.userData.cubieId = cubie.id;
         tile.position.set(
           orient.pos[0] * tileOffset,
           orient.pos[1] * tileOffset,
@@ -648,7 +711,7 @@ export class CubeScene {
       this.cubieMeshes.set(cubie.id, { id: cubie.id, group, bodyMesh, stickerMeshes });
     }
 
-    this.onSmashPhaseChange?.('normal');
+    this.onSmashPhaseChange?.('normal', 26, 26);
     this.markDirty();
   }
 
@@ -730,20 +793,60 @@ export class CubeScene {
 
     if (this.physicsPhase === 'smashed') {
       let anyMoving = false;
+      let allAssembled = true;
+
       for (const body of this.smashBodies) {
         const rec = this.cubieMeshes.get(body.id);
         if (!rec) continue;
 
+        if (body.piecePhase === 'assembled') continue;
+
+        if (body.piecePhase === 'snapping') {
+          allAssembled = false;
+          anyMoving = true;
+          body.snapElapsedMs += dtMs;
+          const t = Math.min(1, body.snapElapsedMs / SINGLE_SNAP_DURATION_MS);
+          const inv = 1 - t;
+          const eased = 1 - inv * inv * inv;
+
+          rec.group.position.lerpVectors(body.startPos, body.homePos, eased);
+          rec.group.quaternion.slerpQuaternions(body.startQuat, body.homeQuat, eased);
+
+          if (t >= 1) {
+            rec.group.position.copy(body.homePos);
+            rec.group.quaternion.copy(body.homeQuat);
+            body.piecePhase = 'assembled';
+          }
+          continue;
+        }
+
+        // Scattered cubie physics within bounded visible arena so every piece is clickable!
+        allAssembled = false;
         body.vel.y += SMASH_GRAVITY * dt;
         rec.group.position.addScaledVector(body.vel, dt);
 
-        // Floor bounce with realistic plastic restitution & friction
+        if (rec.group.position.x > SMASH_ARENA_BOUND) {
+          rec.group.position.x = SMASH_ARENA_BOUND;
+          body.vel.x = -Math.abs(body.vel.x) * 0.55;
+        } else if (rec.group.position.x < -SMASH_ARENA_BOUND) {
+          rec.group.position.x = -SMASH_ARENA_BOUND;
+          body.vel.x = Math.abs(body.vel.x) * 0.55;
+        }
+
+        if (rec.group.position.z > SMASH_ARENA_BOUND) {
+          rec.group.position.z = SMASH_ARENA_BOUND;
+          body.vel.z = -Math.abs(body.vel.z) * 0.55;
+        } else if (rec.group.position.z < -SMASH_ARENA_BOUND) {
+          rec.group.position.z = -SMASH_ARENA_BOUND;
+          body.vel.z = Math.abs(body.vel.z) * 0.55;
+        }
+
         if (rec.group.position.y < SMASH_FLOOR_Y) {
           rec.group.position.y = SMASH_FLOOR_Y;
           if (Math.abs(body.vel.y) > 0.6) {
-            body.vel.y = -body.vel.y * 0.46;
-            body.vel.x *= 0.82;
-            body.vel.z *= 0.82;
+            body.vel.y = -body.vel.y * 0.45;
+            body.vel.x *= 0.8;
+            body.vel.z *= 0.8;
             body.angVel.multiplyScalar(0.75);
           } else {
             body.vel.y = 0;
@@ -753,7 +856,6 @@ export class CubeScene {
           }
         }
 
-        // Spin cubies
         rec.group.rotation.x += body.angVel.x * dt;
         rec.group.rotation.y += body.angVel.y * dt;
         rec.group.rotation.z += body.angVel.z * dt;
@@ -762,10 +864,19 @@ export class CubeScene {
           anyMoving = true;
         }
       }
+
+      if (allAssembled && this.smashBodies.length > 0) {
+        const total = this.smashBodies.length;
+        this.physicsPhase = 'normal';
+        this.smashBodies = [];
+        this.onSmashPhaseChange?.('normal', total, total);
+        return true;
+      }
+
       return anyMoving;
     }
 
-    // Reassembling phase: smooth cubic ease-out magnetic attraction
+    // Reassembling phase (auto-reassemble once cooldown expires)
     this.reassembleElapsedMs += dtMs;
     const t = Math.min(1, this.reassembleElapsedMs / REASSEMBLE_DURATION_MS);
     const inv = 1 - t;
@@ -779,9 +890,10 @@ export class CubeScene {
     }
 
     if (t >= 1) {
+      const total = this.smashBodies.length;
       this.physicsPhase = 'normal';
       this.smashBodies = [];
-      this.onSmashPhaseChange?.('normal');
+      this.onSmashPhaseChange?.('normal', total, total);
     }
     return true;
   }
