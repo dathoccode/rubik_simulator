@@ -607,6 +607,7 @@ function bootstrap(): void {
         scene.setVisualStyle(settings.cubeStyle, cubeState);
       }
       if (patch.cameraMode !== undefined) scene.cameraController.setMode(settings.cameraMode);
+      if (patch.dynamicAxis !== undefined) interaction.setDynamicAxis(settings.dynamicAxis);
       if (patch.mouseCubeEnabled !== undefined) interaction.setEnabled(settings.mouseCubeEnabled);
       if (patch.keyPreset !== undefined) keymap.setPreset(settings.keyPreset);
       if (patch.soundEnabled !== undefined) audio.setSoundEnabled(settings.soundEnabled);
@@ -696,10 +697,11 @@ function bootstrap(): void {
   interaction = new CubePointerInteraction(
     scene,
     scene.getDomElement(),
-    (physicalMove) => executePhysicalMove(physicalMove, false),
+    (physicalMove, logicalMove) => executePhysicalMove(physicalMove, false, logicalMove),
     (cubieId) => handlePickScatteredCubie(cubieId),
   );
   interaction.setEnabled(settings.mouseCubeEnabled);
+  interaction.setDynamicAxis(settings.dynamicAxis);
 
   scene.cameraController.setOrbitGate((clientX, clientY) => {
     if (scene.getPhysicsPhase() === 'smashed') {

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { findMoveBySpec } from '../core/moves';
-import type { Axis, LayerCoord, MoveId, TurnDir } from '../core/types';
+import type { Axis, IntVec3, LayerCoord, MoveId, TurnDir } from '../core/types';
+import { resolveWorldWheelMove } from '../core/wheelRules';
 import type { CubeScene } from './cubeScene';
 
 const DRAG_THRESHOLD_PX = 18;
@@ -40,7 +41,7 @@ function vectorToAxisSign(v: THREE.Vector3): { axis: Axis; sign: TurnDir } {
 export class CubePointerInteraction {
   private scene: CubeScene;
   private domElement: HTMLElement;
-  private onPhysicalMove: (moveId: MoveId) => void;
+  private onPhysicalMove: (moveId: MoveId, logicalMove?: MoveId) => void;
   private onPickScatteredCubie?: (cubieId: number) => void;
   private raycaster = new THREE.Raycaster();
   private ndc = new THREE.Vector2();
@@ -49,11 +50,12 @@ export class CubePointerInteraction {
   private sweepingScatteredPointerId: number | null = null;
   private lastWheelTime = 0;
   private enabled = true;
+  private dynamicAxis = true;
 
   constructor(
     scene: CubeScene,
     domElement: HTMLElement,
-    onPhysicalMove: (moveId: MoveId) => void,
+    onPhysicalMove: (moveId: MoveId, logicalMove?: MoveId) => void,
     onPickScatteredCubie?: (cubieId: number) => void,
   ) {
     this.scene = scene;
@@ -65,6 +67,10 @@ export class CubePointerInteraction {
 
   public setEnabled(enabled: boolean): void {
     this.enabled = enabled;
+  }
+
+  public setDynamicAxis(enabled: boolean): void {
+    this.dynamicAxis = enabled;
   }
 
   /** Returns true if screen coordinates (clientX, clientY) hit any cubie of the 3D cube. */
@@ -289,7 +295,7 @@ export class CubePointerInteraction {
     el.addEventListener('pointerup', endDrag);
     el.addEventListener('pointercancel', endDrag);
 
-    // Mouse wheel while hovering over any cube face turns that face 90°!
+    // Mouse wheel while hovering any cell turns the exact row/column layer per cell rules!
     el.addEventListener(
       'wheel',
       (e) => {
@@ -304,19 +310,22 @@ export class CubePointerInteraction {
         const info = this.extractHitInfo(hit);
         if (!info) return;
 
-        const { axis, sign: normalSign } = vectorToAxisSign(info.worldNormal);
-        // Wheel up (deltaY < 0) = CW looking directly at the hovered face (-normalSign)
-        // Wheel down (deltaY > 0) = CCW (+normalSign)
+        const worldNormalInt: IntVec3 = [
+          Math.round(info.worldNormal.x) as LayerCoord,
+          Math.round(info.worldNormal.y) as LayerCoord,
+          Math.round(info.worldNormal.z) as LayerCoord,
+        ];
         const wheelUp = e.deltaY < 0;
-        const cwDir = (normalSign === 1 ? -1 : 1) as TurnDir;
-        const dir: TurnDir = wheelUp ? cwDir : ((cwDir === 1 ? -1 : 1) as TurnDir);
-        const layer: LayerCoord = e.shiftKey ? 0 : (normalSign as LayerCoord);
+        const { logicalMove, physicalMove } = resolveWorldWheelMove(
+          info.cubieCoord,
+          worldNormalInt,
+          wheelUp,
+          this.scene.cameraController.getSnappedBasis(),
+          this.dynamicAxis,
+        );
 
-        const moveId = findMoveBySpec(axis, dir, [layer]);
-        if (moveId) {
-          this.lastWheelTime = now;
-          this.onPhysicalMove(moveId);
-        }
+        this.lastWheelTime = now;
+        this.onPhysicalMove(physicalMove, logicalMove);
       },
       { passive: false },
     );
