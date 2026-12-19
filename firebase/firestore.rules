@@ -1,0 +1,33 @@
+rules_version = '2';
+
+// CubeZero 3D — Cloud Firestore Security Rules
+// Paste into: Firebase Console -> Build -> Firestore Database -> Rules -> Publish
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Public leaderboard profiles; only the owner can create or modify their own profile
+    match /profiles/{uid} {
+      allow read: if true;
+      allow create, update: if request.auth != null && request.auth.uid == uid;
+      allow delete: if false;
+
+      // Saved scrambles (private to owner)
+      match /saved_scrambles/{slotId} {
+        allow read, write: if request.auth != null && request.auth.uid == uid;
+      }
+
+      // Solve history records (private to owner)
+      match /solve_records/{recordId} {
+        allow read, write: if request.auth != null && request.auth.uid == uid;
+      }
+    }
+
+    // Username -> email lookup table for signing in by username & enforcing uniqueness
+    match /usernames/{usernameLower} {
+      allow read: if true;
+      allow create: if request.auth != null
+        && !exists(/databases/$(database)/documents/usernames/$(usernameLower))
+        && request.resource.data.uid == request.auth.uid;
+      allow update, delete: if false;
+    }
+  }
+}

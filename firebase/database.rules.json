@@ -1,0 +1,23 @@
+{
+  "rules": {
+    "queue": {
+      ".read": true,
+      "$playerKey": {
+        ".write": true,
+        ".validate": "newData.hasChildren(['id', 'username', 'elo'])"
+      }
+    },
+    "matchInvites": {
+      "$playerKey": {
+        ".read": true,
+        ".write": true
+      }
+    },
+    "rooms": {
+      "$roomCode": {
+        ".read": true,
+        ".write": true
+      }
+    }
+  }
+}

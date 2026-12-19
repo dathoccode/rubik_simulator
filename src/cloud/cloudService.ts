@@ -1,13 +1,63 @@
+import {
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  signInWithEmailAndPassword,
+  signOut as firebaseSignOut,
+  updateProfile,
+} from 'firebase/auth';
+import {
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit as fbLimit,
+  orderBy,
+  query,
+  runTransaction,
+  setDoc,
+  updateDoc,
+  writeBatch,
+} from 'firebase/firestore';
 import type { MoveId, SavedScrambleSlot, SolveRecord, UserProfile } from '../core/types';
 import type { StoredOverrides } from '../input/keymaps';
-import { getSupabaseClient } from './supabaseClient';
+import { getFirebaseServices } from './firebaseClient';
 
 const LOCAL_SAVES_KEY = 'cubezero.saved_scrambles.v1';
 const GUEST_PROFILE_KEY = 'cubezero.guest_profile.v1';
 
+function mapAuthError(err: unknown): string {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code ?? '')
+      : '';
+  switch (code) {
+    case 'auth/email-already-in-use':
+      return 'Email này đã được đăng ký.';
+    case 'auth/invalid-email':
+      return 'Email không hợp lệ.';
+    case 'auth/weak-password':
+      return 'Mật khẩu quá yếu (cần ít nhất 6 ký tự).';
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+      return 'Sai tài khoản hoặc mật khẩu.';
+    case 'auth/too-many-requests':
+      return 'Thử quá nhiều lần. Vui lòng đợi một lát rồi thử lại.';
+    case 'auth/operation-not-allowed':
+      return 'Chưa bật đăng nhập Email/Password trong Firebase Console.';
+    case 'auth/network-request-failed':
+      return 'Lỗi kết nối mạng. Vui lòng kiểm tra internet.';
+    default:
+      return err instanceof Error ? err.message : 'Đã có lỗi xảy ra.';
+  }
+}
+
 export class CloudService {
   private profile: UserProfile;
   private onProfileChange?: (profile: UserProfile) => void;
+  private authUnsub: (() => void) | null = null;
 
   constructor(onProfileChange?: (profile: UserProfile) => void) {
     this.onProfileChange = onProfileChange;
@@ -23,17 +73,25 @@ export class CloudService {
   }
 
   public async initialize(): Promise<UserProfile> {
-    const sb = getSupabaseClient();
-    if (!sb) return this.profile;
+    const fb = getFirebaseServices();
+    if (!fb) return this.profile;
 
     try {
-      const { data } = await sb.auth.getSession();
-      if (data.session?.user) {
-        await this.fetchProfileFromCloud(data.session.user.id, data.session.user.email ?? '');
+      await fb.auth.authStateReady();
+      if (fb.auth.currentUser) {
+        await this.fetchProfileFromCloud(
+          fb.auth.currentUser.uid,
+          fb.auth.currentUser.email ?? '',
+          fb.auth.currentUser.displayName ?? undefined,
+        );
       }
-      sb.auth.onAuthStateChange((_event, session) => {
-        if (session?.user) {
-          void this.fetchProfileFromCloud(session.user.id, session.user.email ?? '');
+
+      if (this.authUnsub) {
+        this.authUnsub();
+      }
+      this.authUnsub = onAuthStateChanged(fb.auth, (user) => {
+        if (user) {
+          void this.fetchProfileFromCloud(user.uid, user.email ?? '', user.displayName ?? undefined);
         } else {
           this.profile = this.loadGuestProfile();
           this.onProfileChange?.(this.profile);
@@ -51,97 +109,144 @@ export class CloudService {
     email: string,
     password: string,
   ): Promise<{ ok: boolean; error?: string; needsEmailConfirm?: boolean }> {
-    const sb = getSupabaseClient();
-    if (!sb) return { ok: false, error: 'Hệ thống tài khoản online hiện chưa sẵn sàng.' };
+    const fb = getFirebaseServices();
+    if (!fb) return { ok: false, error: 'Hệ thống tài khoản online hiện chưa sẵn sàng.' };
 
     const cleanUser = username.trim();
     const cleanEmail = email.trim().toLowerCase();
-    if (cleanUser.length < 3) return { ok: false, error: 'Username cần ít nhất 3 ký tự.' };
-    if (password.length < 6) return { ok: false, error: 'Mật khẩu cần ít nhất 6 ký tự.' };
+    const lowerUser = cleanUser.toLowerCase();
 
-    const { data, error } = await sb.auth.signUp({
-      email: cleanEmail,
-      password,
-      options: {
-        data: { username: cleanUser },
-      },
-    });
-
-    if (error) return { ok: false, error: error.message };
-
-    if (data.session && data.user) {
-      await this.fetchProfileFromCloud(data.user.id, cleanEmail, cleanUser);
-      return { ok: true };
+    if (cleanUser.length < 3 || cleanUser.length > 24) {
+      return { ok: false, error: 'Username cần từ 3 đến 24 ký tự.' };
+    }
+    if (!/^[a-zA-Z0-9_.-]+$/.test(cleanUser)) {
+      return { ok: false, error: 'Username chỉ được chứa chữ, số, _, - hoặc dấu chấm.' };
+    }
+    if (password.length < 6) {
+      return { ok: false, error: 'Mật khẩu cần ít nhất 6 ký tự.' };
     }
 
-    return { ok: true, needsEmailConfirm: true };
+    try {
+      // Check username availability first
+      const usernameRef = doc(fb.db, 'usernames', lowerUser);
+      const existingName = await getDoc(usernameRef);
+      if (existingName.exists()) {
+        return { ok: false, error: 'Username này đã được sử dụng.' };
+      }
+
+      const cred = await createUserWithEmailAndPassword(fb.auth, cleanEmail, password);
+      const user = cred.user;
+      await updateProfile(user, { displayName: cleanUser });
+
+      const now = Date.now();
+      const batch = writeBatch(fb.db);
+      batch.set(doc(fb.db, 'profiles', user.uid), {
+        username: cleanUser,
+        usernameLower: lowerUser,
+        email: cleanEmail,
+        elo: 1000,
+        wins: 0,
+        losses: 0,
+        bestMs: null,
+        solvesCount: 0,
+        keybinds: {},
+        updatedAt: now,
+      });
+      batch.set(usernameRef, {
+        uid: user.uid,
+        email: cleanEmail,
+      });
+      await batch.commit();
+
+      this.profile = {
+        id: user.uid,
+        username: cleanUser,
+        email: cleanEmail,
+        elo: 1000,
+        wins: 0,
+        losses: 0,
+        bestMs: null,
+        solvesCount: 0,
+        isGuest: false,
+      };
+      this.onProfileChange?.(this.profile);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: mapAuthError(err) };
+    }
   }
 
   /** Sign in with EITHER Username OR Email + Password */
   public async signIn(identifier: string, password: string): Promise<{ ok: boolean; error?: string }> {
-    const sb = getSupabaseClient();
-    if (!sb) return { ok: false, error: 'Hệ thống tài khoản online hiện chưa sẵn sàng.' };
+    const fb = getFirebaseServices();
+    if (!fb) return { ok: false, error: 'Hệ thống tài khoản online hiện chưa sẵn sàng.' };
 
-    let email = identifier.trim();
-    if (!email.includes('@')) {
-      const { data: resolvedEmail, error: rpcErr } = await sb.rpc('get_email_by_username', {
-        p_username: email,
-      });
-      if (rpcErr || !resolvedEmail) {
-        return { ok: false, error: 'Không tìm thấy tài khoản với username này.' };
+    try {
+      let email = identifier.trim();
+      if (!email.includes('@')) {
+        const snap = await getDoc(doc(fb.db, 'usernames', email.toLowerCase()));
+        if (!snap.exists()) {
+          return { ok: false, error: 'Không tìm thấy tài khoản với username này.' };
+        }
+        const resolved = snap.data().email;
+        if (!resolved || typeof resolved !== 'string') {
+          return { ok: false, error: 'Không tìm thấy email cho username này.' };
+        }
+        email = resolved;
       }
-      email = String(resolvedEmail);
-    }
 
-    const { data, error } = await sb.auth.signInWithPassword({ email, password });
-    if (error) return { ok: false, error: error.message };
-
-    if (data.user) {
-      await this.fetchProfileFromCloud(data.user.id, data.user.email ?? email);
+      const cred = await signInWithEmailAndPassword(fb.auth, email, password);
+      await this.fetchProfileFromCloud(
+        cred.user.uid,
+        cred.user.email ?? email,
+        cred.user.displayName ?? undefined,
+      );
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: mapAuthError(err) };
     }
-    return { ok: true };
   }
 
   public async signOut(): Promise<void> {
-    const sb = getSupabaseClient();
-    if (sb) {
-      await sb.auth.signOut();
+    const fb = getFirebaseServices();
+    if (fb) {
+      await firebaseSignOut(fb.auth);
     }
     this.profile = this.loadGuestProfile();
     this.onProfileChange?.(this.profile);
   }
 
-  public async saveScrambleSlot(slot: Omit<SavedScrambleSlot, 'id' | 'updatedAt' | 'syncedToCloud'>): Promise<SavedScrambleSlot> {
-    const sb = getSupabaseClient();
+  public async saveScrambleSlot(
+    slot: Omit<SavedScrambleSlot, 'id' | 'updatedAt' | 'syncedToCloud'>,
+  ): Promise<SavedScrambleSlot> {
+    const fb = getFirebaseServices();
     const now = Date.now();
 
-    if (sb && this.isSignedIn()) {
-      const { data, error } = await sb
-        .from('saved_scrambles')
-        .insert({
-          user_id: this.profile.id,
+    if (fb && this.isSignedIn()) {
+      try {
+        const colRef = collection(fb.db, 'profiles', this.profile.id, 'saved_scrambles');
+        const docRef = await addDoc(colRef, {
           title: slot.title,
-          scramble_notation: slot.scrambleNotation,
-          moves_done: slot.movesDone,
-          elapsed_ms: Math.round(slot.elapsedMs),
-        })
-        .select()
-        .single();
+          scrambleNotation: slot.scrambleNotation,
+          movesDone: [...slot.movesDone],
+          elapsedMs: Math.round(slot.elapsedMs),
+          updatedAt: now,
+        });
 
-      if (!error && data) {
         return {
-          id: data.id,
-          title: data.title,
-          scrambleNotation: data.scramble_notation,
-          movesDone: Array.isArray(data.moves_done) ? (data.moves_done as MoveId[]) : [],
-          elapsedMs: data.elapsed_ms ?? 0,
-          updatedAt: new Date(data.updated_at).getTime(),
+          id: docRef.id,
+          title: slot.title,
+          scrambleNotation: slot.scrambleNotation,
+          movesDone: [...slot.movesDone],
+          elapsedMs: Math.round(slot.elapsedMs),
+          updatedAt: now,
           syncedToCloud: true,
         };
+      } catch {
+        // Fallback to local storage if offline
       }
     }
 
-    // Local storage fallback for Guest or offline mode
     const localSlot: SavedScrambleSlot = {
       id: `local-${now}-${Math.random().toString(36).slice(2, 6)}`,
       title: slot.title,
@@ -158,51 +263,58 @@ export class CloudService {
   }
 
   public async listSavedScrambles(): Promise<SavedScrambleSlot[]> {
-    const sb = getSupabaseClient();
-    if (sb && this.isSignedIn()) {
-      const { data, error } = await sb
-        .from('saved_scrambles')
-        .select('*')
-        .eq('user_id', this.profile.id)
-        .order('updated_at', { ascending: false })
-        .limit(30);
+    const fb = getFirebaseServices();
+    if (fb && this.isSignedIn()) {
+      try {
+        const colRef = collection(fb.db, 'profiles', this.profile.id, 'saved_scrambles');
+        const q = query(colRef, orderBy('updatedAt', 'desc'), fbLimit(30));
+        const snap = await getDocs(q);
 
-      if (!error && data) {
-        return data.map((row) => ({
-          id: row.id,
-          title: row.title,
-          scrambleNotation: row.scramble_notation,
-          movesDone: Array.isArray(row.moves_done) ? (row.moves_done as MoveId[]) : [],
-          elapsedMs: row.elapsed_ms ?? 0,
-          updatedAt: new Date(row.updated_at).getTime(),
-          syncedToCloud: true,
-        }));
+        return snap.docs.map((d) => {
+          const row = d.data();
+          return {
+            id: d.id,
+            title: String(row.title ?? 'Saved Scramble'),
+            scrambleNotation: String(row.scrambleNotation ?? ''),
+            movesDone: Array.isArray(row.movesDone) ? (row.movesDone as MoveId[]) : [],
+            elapsedMs: Number(row.elapsedMs ?? 0),
+            updatedAt: Number(row.updatedAt ?? Date.now()),
+            syncedToCloud: true,
+          };
+        });
+      } catch {
+        // Fallback to local saves
       }
     }
     return this.loadLocalSaves();
   }
 
   public async deleteSavedScramble(id: string): Promise<void> {
-    const sb = getSupabaseClient();
-    if (sb && this.isSignedIn() && !id.startsWith('local-')) {
-      await sb.from('saved_scrambles').delete().eq('id', id).eq('user_id', this.profile.id);
-      return;
+    const fb = getFirebaseServices();
+    if (fb && this.isSignedIn() && !id.startsWith('local-')) {
+      try {
+        await deleteDoc(doc(fb.db, 'profiles', this.profile.id, 'saved_scrambles', id));
+        return;
+      } catch {
+        // ignore
+      }
     }
     const next = this.loadLocalSaves().filter((s) => s.id !== id);
     this.writeLocalSaves(next);
   }
 
   public async syncSolveRecord(record: SolveRecord): Promise<void> {
-    const sb = getSupabaseClient();
-    if (!sb || !this.isSignedIn()) return;
+    const fb = getFirebaseServices();
+    if (!fb || !this.isSignedIn()) return;
 
     try {
-      await sb.from('solve_records').insert({
-        user_id: this.profile.id,
-        time_ms: record.timeMs,
+      const recordsCol = collection(fb.db, 'profiles', this.profile.id, 'solve_records');
+      await addDoc(recordsCol, {
+        timeMs: record.timeMs,
         moves: record.moves,
         tps: record.tps,
         scramble: record.scramble,
+        createdAt: Date.now(),
       });
 
       const newBest =
@@ -212,42 +324,36 @@ export class CloudService {
       this.profile.bestMs = newBest;
       this.profile.solvesCount += 1;
 
-      await sb
-        .from('profiles')
-        .update({
-          best_ms: newBest,
-          solves_count: this.profile.solvesCount,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', this.profile.id);
+      await updateDoc(doc(fb.db, 'profiles', this.profile.id), {
+        bestMs: newBest,
+        solvesCount: this.profile.solvesCount,
+        updatedAt: Date.now(),
+      });
     } catch {
       // ignore offline sync error
     }
   }
 
   public async syncKeybindsToCloud(overrides: StoredOverrides): Promise<void> {
-    const sb = getSupabaseClient();
-    if (!sb || !this.isSignedIn()) return;
+    const fb = getFirebaseServices();
+    if (!fb || !this.isSignedIn()) return;
     try {
-      await sb
-        .from('profiles')
-        .update({ keybinds: overrides, updated_at: new Date().toISOString() })
-        .eq('id', this.profile.id);
+      await updateDoc(doc(fb.db, 'profiles', this.profile.id), {
+        keybinds: overrides,
+        updatedAt: Date.now(),
+      });
     } catch {
       // ignore
     }
   }
 
   public async fetchCloudKeybinds(): Promise<StoredOverrides | null> {
-    const sb = getSupabaseClient();
-    if (!sb || !this.isSignedIn()) return null;
+    const fb = getFirebaseServices();
+    if (!fb || !this.isSignedIn()) return null;
     try {
-      const { data } = await sb
-        .from('profiles')
-        .select('keybinds')
-        .eq('id', this.profile.id)
-        .single();
-      return (data?.keybinds as StoredOverrides) ?? null;
+      const snap = await getDoc(doc(fb.db, 'profiles', this.profile.id));
+      if (!snap.exists()) return null;
+      return (snap.data().keybinds as StoredOverrides) ?? null;
     } catch {
       return null;
     }
@@ -258,31 +364,64 @@ export class CloudService {
     eloDelta: number,
     timeMs: number | null,
   ): Promise<UserProfile> {
-    const sb = getSupabaseClient();
-    if (sb && this.isSignedIn()) {
-      const { data, error } = await sb.rpc('apply_ranked_result', {
-        p_won: won,
-        p_elo_delta: eloDelta,
-        p_time_ms: timeMs,
-      });
-      if (!error && data) {
-        this.profile = {
-          id: data.id,
-          username: data.username,
-          email: data.email,
-          elo: data.elo,
-          wins: data.wins,
-          losses: data.losses,
-          bestMs: data.best_ms,
-          solvesCount: data.solves_count,
-          isGuest: false,
-        };
+    const fb = getFirebaseServices();
+    if (fb && this.isSignedIn()) {
+      try {
+        const profileRef = doc(fb.db, 'profiles', this.profile.id);
+        const updated = await runTransaction(fb.db, async (tx) => {
+          const snap = await tx.get(profileRef);
+          const cur = snap.exists() ? snap.data() : {};
+          const curElo = Number(cur.elo ?? this.profile.elo ?? 1000);
+          const curWins = Number(cur.wins ?? this.profile.wins ?? 0);
+          const curLosses = Number(cur.losses ?? this.profile.losses ?? 0);
+          const curBest = typeof cur.bestMs === 'number' ? cur.bestMs : null;
+          const curSolves = Number(cur.solvesCount ?? this.profile.solvesCount ?? 0);
+
+          const nextElo = Math.max(100, curElo + eloDelta);
+          const nextWins = curWins + (won ? 1 : 0);
+          const nextLosses = curLosses + (won ? 0 : 1);
+          const nextBest =
+            timeMs !== null && (curBest === null || timeMs < curBest) ? timeMs : curBest;
+          const nextSolves = timeMs !== null ? curSolves + 1 : curSolves;
+
+          tx.set(
+            profileRef,
+            {
+              username: String(cur.username ?? this.profile.username),
+              usernameLower: String(cur.usernameLower ?? this.profile.username.toLowerCase()),
+              email: String(cur.email ?? this.profile.email),
+              elo: nextElo,
+              wins: nextWins,
+              losses: nextLosses,
+              bestMs: nextBest,
+              solvesCount: nextSolves,
+              updatedAt: Date.now(),
+            },
+            { merge: true },
+          );
+
+          return {
+            id: this.profile.id,
+            username: String(cur.username ?? this.profile.username),
+            email: String(cur.email ?? this.profile.email),
+            elo: nextElo,
+            wins: nextWins,
+            losses: nextLosses,
+            bestMs: nextBest,
+            solvesCount: nextSolves,
+            isGuest: false,
+          } satisfies UserProfile;
+        });
+
+        this.profile = updated;
         this.onProfileChange?.(this.profile);
         return this.profile;
+      } catch {
+        // Fall through to local update if offline
       }
     }
 
-    // Local guest ELO update (persisted locally so Guest/Bot matches feel rewarding!)
+    // Local guest ELO update
     this.profile = {
       ...this.profile,
       elo: Math.max(100, this.profile.elo + eloDelta),
@@ -298,26 +437,29 @@ export class CloudService {
     return this.profile;
   }
 
-  public async getLeaderboard(limit = 20): Promise<UserProfile[]> {
-    const sb = getSupabaseClient();
-    if (sb) {
-      const { data, error } = await sb
-        .from('profiles')
-        .select('id, username, email, elo, wins, losses, best_ms, solves_count')
-        .order('elo', { ascending: false })
-        .limit(limit);
-
-      if (!error && data && data.length > 0) {
-        return data.map((row) => ({
-          id: row.id,
-          username: row.username,
-          email: row.email,
-          elo: row.elo,
-          wins: row.wins,
-          losses: row.losses,
-          bestMs: row.best_ms,
-          solvesCount: row.solves_count,
-        }));
+  public async getLeaderboard(maxRows = 20): Promise<UserProfile[]> {
+    const fb = getFirebaseServices();
+    if (fb) {
+      try {
+        const q = query(collection(fb.db, 'profiles'), orderBy('elo', 'desc'), fbLimit(maxRows));
+        const snap = await getDocs(q);
+        if (!snap.empty) {
+          return snap.docs.map((d) => {
+            const row = d.data();
+            return {
+              id: d.id,
+              username: String(row.username ?? 'Cuber'),
+              email: '',
+              elo: Number(row.elo ?? 1000),
+              wins: Number(row.wins ?? 0),
+              losses: Number(row.losses ?? 0),
+              bestMs: typeof row.bestMs === 'number' ? row.bestMs : null,
+              solvesCount: Number(row.solvesCount ?? 0),
+            };
+          });
+        }
+      } catch {
+        // Fallback to demo leaderboard
       }
     }
 
@@ -337,35 +479,57 @@ export class CloudService {
     email: string,
     fallbackUsername?: string,
   ): Promise<void> {
-    const sb = getSupabaseClient();
-    if (!sb) return;
-    const { data } = await sb.from('profiles').select('*').eq('id', userId).single();
-    if (data) {
-      this.profile = {
-        id: data.id,
-        username: data.username,
-        email: data.email,
-        elo: data.elo,
-        wins: data.wins,
-        losses: data.losses,
-        bestMs: data.best_ms,
-        solvesCount: data.solves_count,
-        isGuest: false,
-      };
-    } else {
-      this.profile = {
-        id: userId,
-        username: fallbackUsername || email.split('@')[0] || 'Cuber',
-        email,
-        elo: 1000,
-        wins: 0,
-        losses: 0,
-        bestMs: null,
-        solvesCount: 0,
-        isGuest: false,
-      };
+    const fb = getFirebaseServices();
+    if (!fb) return;
+
+    try {
+      const profileRef = doc(fb.db, 'profiles', userId);
+      const snap = await getDoc(profileRef);
+
+      if (snap.exists()) {
+        const data = snap.data();
+        this.profile = {
+          id: userId,
+          username: String(data.username ?? fallbackUsername ?? email.split('@')[0] ?? 'Cuber'),
+          email: String(data.email ?? email),
+          elo: Number(data.elo ?? 1000),
+          wins: Number(data.wins ?? 0),
+          losses: Number(data.losses ?? 0),
+          bestMs: typeof data.bestMs === 'number' ? data.bestMs : null,
+          solvesCount: Number(data.solvesCount ?? 0),
+          isGuest: false,
+        };
+      } else {
+        const desiredName = fallbackUsername || email.split('@')[0] || 'Cuber';
+        const now = Date.now();
+        await setDoc(profileRef, {
+          username: desiredName,
+          usernameLower: desiredName.toLowerCase(),
+          email,
+          elo: 1000,
+          wins: 0,
+          losses: 0,
+          bestMs: null,
+          solvesCount: 0,
+          keybinds: {},
+          updatedAt: now,
+        });
+        this.profile = {
+          id: userId,
+          username: desiredName,
+          email,
+          elo: 1000,
+          wins: 0,
+          losses: 0,
+          bestMs: null,
+          solvesCount: 0,
+          isGuest: false,
+        };
+      }
+      this.onProfileChange?.(this.profile);
+    } catch {
+      // Keep current profile on transient error
     }
-    this.onProfileChange?.(this.profile);
   }
 
   private loadGuestProfile(): UserProfile {
