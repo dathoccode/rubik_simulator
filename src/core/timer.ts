@@ -81,6 +81,14 @@ export class SpeedcubeTimer {
     this.currentScramble = scrambleNotation;
   }
 
+  /** Resumes an in-progress scramble saved to cloud/local storage. */
+  public resumeFromSaved(scrambleNotation: string, savedElapsedMs: number, savedTurns: number): void {
+    this.phase = 'ready';
+    this.elapsedMs = Math.max(0, savedElapsedMs);
+    this.turnCount = Math.max(0, savedTurns);
+    this.currentScramble = scrambleNotation;
+  }
+
   /** Called on Reset to solved cube. */
   public reset(): void {
     this.phase = 'idle';
@@ -97,8 +105,9 @@ export class SpeedcubeTimer {
     if (this.phase === 'ready') {
       if (!countsAsTurn) return; // Allow x/y/z cube inspection rotations before timer starts!
       this.phase = 'running';
-      this.startPerfMs = nowPerfMs;
-      this.turnCount = 1;
+      // Continue cleanly from savedElapsedMs if resumed from a saved slot
+      this.startPerfMs = nowPerfMs - this.elapsedMs;
+      this.turnCount = this.turnCount + 1;
       return;
     }
 

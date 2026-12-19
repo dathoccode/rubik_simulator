@@ -1,32 +1,25 @@
-import { ALL_MOVE_IDS } from '../core/moves';
+import type { CloudService } from '../cloud/cloudService';
+import type { MatchSessionState, MatchmakingManager } from '../cloud/matchmaking';
+import { getRankTier } from '../core/rank';
 import { formatTimeMs, type SpeedcubeTimer } from '../core/timer';
 import type {
-  CameraMode,
-  CubeVisualStyle,
-  KeyPresetId,
-  Locale,
+  BindableId,
+  CustomAppearance,
+  FaceColor,
   MoveId,
+  SavedScrambleSlot,
   SolveRecord,
-  ThemeMode,
+  UserProfile,
+  ViewBasis,
 } from '../core/types';
 import { getDict } from '../i18n/translations';
 import { formatComboLabel, type KeyCombo, type KeymapStore } from '../input/keymaps';
+import { renderMiniCube2D } from '../render/miniCube2D';
+import { BEGINNER_STEPS, getStepSolutionMoves } from '../tutorial/beginnerGuide';
 import { ICONS } from './icons';
+import { renderModalByKind, type AppSettings, type ModalKind } from './modals';
 
 export type KeypadTab = 'faces' | 'wide' | 'sliceRot';
-export type ModalKind = 'none' | 'settings' | 'guide' | 'history';
-
-export interface AppSettings {
-  theme: ThemeMode;
-  locale: Locale;
-  speedMs: number;
-  cubeStyle: CubeVisualStyle;
-  cameraMode: CameraMode;
-  keyPreset: KeyPresetId;
-  soundEnabled: boolean;
-  hapticsEnabled: boolean;
-  keypadVisible: boolean;
-}
 
 export interface UIHandlers {
   onMoveInput: (moveId: MoveId) => void;
@@ -34,11 +27,32 @@ export interface UIHandlers {
   onReset: () => void;
   onUndo: () => void;
   onRedo: () => void;
+  onSmashToggle: () => void;
   onResetCamera: () => void;
   onSettingsChange: (patch: Partial<AppSettings>) => void;
-  onStartRebind: (moveId: MoveId, done: (combo: KeyCombo | null) => void) => void;
+  onAppearanceChange: (patch: Partial<CustomAppearance>) => void;
+  onResetAppearance: () => void;
+  onExplodeChange: (factor: number) => void;
+  onStartRebind: (id: BindableId, done: (combo: KeyCombo | null) => void) => void;
+  onClearBinding: (id: BindableId) => void;
   onResetBindings: () => void;
+  onImportScramble: (notation: string, animated: boolean) => void;
+  onResumeSavedSlot: (slot: SavedScrambleSlot) => void;
+  onStartTutorialStep: (stepIndex: number) => void;
+  onTutorialDemoStep: () => void;
+  onTutorialAutoPlay: () => void;
+  onTutorialResetCase: () => void;
+  onTutorialExit: () => void;
   onClearHistory: () => void;
+  getMoveHistory: () => readonly MoveId[];
+}
+
+export interface TutorialDockState {
+  active: boolean;
+  stepIndex: number;
+  cursor: number;
+  wrongFlash: boolean;
+  completed: boolean;
 }
 
 const TAB_MOVES: Record<KeypadTab, readonly MoveId[]> = {
@@ -49,20 +63,36 @@ const TAB_MOVES: Record<KeypadTab, readonly MoveId[]> = {
 
 const QUICK_ROT_MOVES: readonly MoveId[] = ['y', "y'", 'x', "x'"];
 
+function basisAxisColor(vec: readonly [number, number, number], colors: Record<FaceColor, string>): string {
+  if (vec[1] === 1) return colors.W;
+  if (vec[1] === -1) return colors.Y;
+  if (vec[2] === 1) return colors.G;
+  if (vec[2] === -1) return colors.B;
+  if (vec[0] === 1) return colors.R;
+  return colors.O;
+}
+
 export class AppUI {
   private root: HTMLElement;
   private settings: AppSettings;
+  private appearance: CustomAppearance;
+  private explodeFactor = 0;
   private keymap: KeymapStore;
   private timer: SpeedcubeTimer;
+  private cloud: CloudService;
+  private matchmaking: MatchmakingManager;
   private handlers: UIHandlers;
 
   private activeTab: KeypadTab = 'faces';
   private openModal: ModalKind = 'none';
-  private listeningMoveId: MoveId | null = null;
+  private listeningBindId: BindableId | null = null;
+  private keybindTab: 'moves' | 'doubles' | 'actions' = 'moves';
   private toastTimeout: number | null = null;
+  private currentBasis: ViewBasis = { R: [1, 0, 0], U: [0, 1, 0], F: [0, 0, 1] };
 
-  // Cached fast-path DOM elements for 60/120fps updates with zero innerHTML churn
   public readonly canvasHost: HTMLDivElement;
+  private bgLayerEl!: HTMLElement;
+  private bgDimEl!: HTMLElement;
   private timerEl!: HTMLElement;
   private movesValEl!: HTMLElement;
   private tpsValEl!: HTMLElement;
@@ -73,38 +103,64 @@ export class AppUI {
   private desktopHintEl!: HTMLElement;
   private undoBtn!: HTMLButtonElement;
   private redoBtn!: HTMLButtonElement;
+  private smashBtn!: HTMLButtonElement;
   private keypadToggleBtn!: HTMLButtonElement;
+  private rankBadgeEl!: HTMLElement;
   private keypadDockEl!: HTMLElement;
   private keypadGridEl!: HTMLElement;
+  private smashOverlayEl!: HTMLElement;
   private solvedToastEl!: HTMLElement;
+  private matchHudEl!: HTMLElement;
+  private tutorialDockEl!: HTMLElement;
   private modalBackdropEl!: HTMLElement;
   private modalCardEl!: HTMLElement;
 
   constructor(
     root: HTMLElement,
     settings: AppSettings,
+    appearance: CustomAppearance,
     keymap: KeymapStore,
     timer: SpeedcubeTimer,
+    cloud: CloudService,
+    matchmaking: MatchmakingManager,
     handlers: UIHandlers,
   ) {
     this.root = root;
     this.settings = settings;
+    this.appearance = appearance;
     this.keymap = keymap;
     this.timer = timer;
+    this.cloud = cloud;
+    this.matchmaking = matchmaking;
     this.handlers = handlers;
 
     this.canvasHost = document.createElement('div');
     this.canvasHost.className = 'canvas-host';
 
     this.buildShell();
+    this.applyBackgroundAppearance(appearance);
     this.renderKeypadButtons();
     this.updateCameraBadge();
     this.updateDesktopHint();
+    this.updateProfileBadge(cloud.getProfile());
     this.updateStatsDisplay(0, 0, 0);
   }
 
   public isModalOpen(): boolean {
     return this.openModal !== 'none';
+  }
+
+  public openModalKind(kind: ModalKind): void {
+    this.openModal = kind;
+    this.listeningBindId = null;
+    this.renderModalContent();
+    this.modalBackdropEl.classList.add('is-open');
+  }
+
+  public closeModal(): void {
+    this.openModal = 'none';
+    this.listeningBindId = null;
+    this.modalBackdropEl.classList.remove('is-open');
   }
 
   public updateSettings(next: AppSettings): void {
@@ -132,6 +188,180 @@ export class AppUI {
     if (this.openModal !== 'none') {
       this.renderModalContent();
     }
+  }
+
+  public updateAppearance(next: CustomAppearance): void {
+    this.appearance = { ...next };
+    this.applyBackgroundAppearance(this.appearance);
+    this.updateCameraBadge();
+  }
+
+  public setExplodeFactorDisplay(factor: number): void {
+    this.explodeFactor = factor;
+  }
+
+  public updateViewBasis(basis: ViewBasis): void {
+    this.currentBasis = basis;
+    this.updateCameraBadge();
+  }
+
+  public updateSmashState(isSmashed: boolean): void {
+    this.smashOverlayEl.classList.toggle('is-visible', isSmashed);
+    this.smashBtn.classList.toggle('is-active', isSmashed);
+  }
+
+  public updateProfileBadge(profile: UserProfile): void {
+    const tier = getRankTier(profile.elo);
+    this.rankBadgeEl.textContent = `${tier.icon} ${profile.elo}`;
+    this.rankBadgeEl.style.color = tier.color;
+    this.rankBadgeEl.style.background = tier.bg;
+    if (this.openModal === 'online' || this.openModal === 'account') {
+      this.renderModalContent();
+    }
+  }
+
+  public updateMatchHud(mState: MatchSessionState): void {
+    if (mState.phase === 'idle') {
+      this.matchHudEl.classList.remove('is-visible');
+      return;
+    }
+
+    const isVi = this.settings.locale === 'vi';
+    const opp = mState.opponent;
+    this.matchHudEl.classList.add('is-visible');
+
+    if (mState.phase === 'searching' || mState.phase === 'waiting_room') {
+      this.matchHudEl.innerHTML = `
+        <div class="match-info">
+          <div class="match-vs-title">${
+            mState.phase === 'searching'
+              ? isVi
+                ? '🔍 Đang tìm đối thủ 1v1...'
+                : '🔍 Finding opponent...'
+              : `${isVi ? '🚪 Phòng' : '🚪 Room'}: ${mState.roomCode}`
+          }</div>
+          <div class="match-sub">${isVi ? 'Chờ người chơi vào phòng' : 'Waiting for opponent'}</div>
+        </div>
+        <button type="button" class="btn btn-danger" style="height:30px;font-size:11.5px" data-action="leave-match">${isVi ? 'Thoát' : 'Leave'}</button>
+      `;
+    } else if (mState.phase === 'countdown') {
+      this.matchHudEl.innerHTML = `
+        <div class="match-countdown-big">${mState.countdownSec}</div>
+        <div class="match-info">
+          <div class="match-vs-title">VS ${opp?.username ?? 'Opponent'}</div>
+          <div class="match-sub">${isVi ? 'Chuẩn bị xuất phát!' : 'Get ready!'}</div>
+        </div>
+      `;
+    } else if (mState.phase === 'playing' && opp) {
+      const tier = getRankTier(opp.elo);
+      let canvas = this.matchHudEl.querySelector<HTMLCanvasElement>('.match-mini-canvas');
+      if (!canvas) {
+        this.matchHudEl.innerHTML = `
+          <canvas class="match-mini-canvas" width="96" height="96"></canvas>
+          <div class="match-info">
+            <div class="match-vs-title">VS ${opp.username} <span style="color:${tier.color};font-size:11px">${tier.icon}${opp.elo}</span></div>
+            <div class="match-sub" data-ref="opp-moves"></div>
+          </div>
+          <button type="button" class="btn btn-danger" style="height:28px;font-size:11px" data-action="leave-match">✕</button>
+        `;
+        canvas = this.matchHudEl.querySelector<HTMLCanvasElement>('.match-mini-canvas');
+      }
+      const oppMovesEl = this.matchHudEl.querySelector('[data-ref="opp-moves"]');
+      if (oppMovesEl) {
+        oppMovesEl.textContent = `${isVi ? 'Đối thủ:' : 'Opponent:'} ${opp.moves} ${isVi ? 'bước' : 'moves'}`;
+      }
+      if (canvas) {
+        renderMiniCube2D(canvas, opp.cubeState, this.appearance.faceColors);
+      }
+    } else if (mState.phase === 'finished') {
+      const won = mState.winnerId === this.cloud.getProfile().id;
+      const deltaStr =
+        mState.eloDelta !== 0
+          ? ` (${mState.eloDelta > 0 ? '+' : ''}${mState.eloDelta} ELO)`
+          : '';
+      this.matchHudEl.innerHTML = `
+        <div class="match-info">
+          <div class="match-vs-title" style="color:${won ? 'var(--success)' : 'var(--danger)'}">
+            ${won ? (isVi ? '🏆 CHIẾN THẮNG!' : '🏆 VICTORY!') : isVi ? '💀 THẤT BẠI!' : '💀 DEFEAT!'}${deltaStr}
+          </div>
+          <div class="match-sub">
+            VS ${opp?.username ?? 'Opponent'} • ${
+              mState.myFinishedMs
+                ? formatTimeMs(mState.myFinishedMs)
+                : opp?.finishedMs
+                  ? `${isVi ? 'Đối thủ' : 'Opp'}: ${formatTimeMs(opp.finishedMs)}`
+                  : ''
+            }
+          </div>
+        </div>
+        <button type="button" class="btn btn-primary" style="height:30px;font-size:12px" data-action="rematch">${isVi ? 'Trận mới' : 'Lobby'}</button>
+        <button type="button" class="btn" style="height:30px;font-size:12px" data-action="leave-match">✕</button>
+      `;
+    }
+
+    this.matchHudEl.querySelector('[data-action="leave-match"]')?.addEventListener('click', () => {
+      this.matchmaking.leaveMatch();
+    });
+    this.matchHudEl.querySelector('[data-action="rematch"]')?.addEventListener('click', () => {
+      this.matchmaking.leaveMatch();
+      this.openModalKind('online');
+    });
+  }
+
+  public updateTutorialDock(state: TutorialDockState): void {
+    if (!state.active) {
+      this.tutorialDockEl.classList.remove('is-visible');
+      return;
+    }
+
+    const isVi = this.settings.locale === 'vi';
+    const step = BEGINNER_STEPS[state.stepIndex];
+    const moves = getStepSolutionMoves(step);
+
+    const tokensHtml = moves
+      .map((m, idx) => {
+        let cls = 'tut-token';
+        if (idx < state.cursor) cls += ' is-done';
+        else if (idx === state.cursor) cls += state.wrongFlash ? ' is-wrong' : ' is-current';
+        return `<span class="${cls}">${m}</span>`;
+      })
+      .join('');
+
+    this.tutorialDockEl.innerHTML = `
+      <div class="tutorial-dock-head">
+        <span class="tutorial-dock-title">${isVi ? step.titleVi : step.titleEn}</span>
+        <button type="button" class="btn btn-icon" style="height:26px;width:26px" data-tut="exit">${ICONS.close}</button>
+      </div>
+      <div class="setting-desc">${
+        state.completed
+          ? isVi
+            ? '🎉 Tuyệt vời! Bạn đã hoàn thành chính xác bước này!'
+            : '🎉 Awesome! You nailed this step!'
+          : isVi
+            ? step.goalVi
+            : step.goalEn
+      }</div>
+      <div class="tutorial-tokens">${tokensHtml}</div>
+      <div class="tutorial-dock-actions">
+        <button type="button" class="btn btn-primary" style="height:30px;font-size:11.5px" data-tut="step">${isVi ? 'Mô phỏng 1 bước' : 'Demo Step'}</button>
+        <button type="button" class="btn" style="height:30px;font-size:11.5px" data-tut="auto">${isVi ? 'Chạy chậm' : 'Auto Play'}</button>
+        <button type="button" class="btn" style="height:30px;font-size:11.5px" data-tut="retry">${isVi ? 'Thử lại' : 'Retry'}</button>
+        ${
+          state.stepIndex < BEGINNER_STEPS.length - 1
+            ? `<button type="button" class="btn btn-success" style="height:30px;font-size:11.5px" data-tut="next">${isVi ? 'Bước tiếp →' : 'Next →'}</button>`
+            : ''
+        }
+      </div>
+    `;
+
+    this.tutorialDockEl.classList.add('is-visible');
+    this.tutorialDockEl.querySelector('[data-tut="exit"]')?.addEventListener('click', () => this.handlers.onTutorialExit());
+    this.tutorialDockEl.querySelector('[data-tut="step"]')?.addEventListener('click', () => this.handlers.onTutorialDemoStep());
+    this.tutorialDockEl.querySelector('[data-tut="auto"]')?.addEventListener('click', () => this.handlers.onTutorialAutoPlay());
+    this.tutorialDockEl.querySelector('[data-tut="retry"]')?.addEventListener('click', () => this.handlers.onTutorialResetCase());
+    this.tutorialDockEl.querySelector('[data-tut="next"]')?.addEventListener('click', () => {
+      this.handlers.onStartTutorialStep(state.stepIndex + 1);
+    });
   }
 
   public updateStatsDisplay(elapsedMs: number, turnCount: number, tps: number): void {
@@ -204,7 +434,6 @@ export class AppUI {
     }
   }
 
-  /** Flashes the corresponding virtual button briefly when triggered via keyboard. */
   public flashMoveButton(moveId: MoveId): void {
     const btn = this.keypadDockEl.querySelector<HTMLElement>(`[data-move="${CSS.escape(moveId)}"]`);
     if (!btn) return;
@@ -212,8 +441,28 @@ export class AppUI {
     window.setTimeout(() => btn.classList.remove('is-pressed'), 95);
   }
 
+  private applyBackgroundAppearance(app: CustomAppearance): void {
+    this.bgLayerEl.dataset.preset = app.bgPreset;
+    if (app.bgPreset === 'custom' && app.bgImageDataUrl) {
+      this.bgLayerEl.style.backgroundImage = `url("${app.bgImageDataUrl}")`;
+    } else {
+      this.bgLayerEl.style.backgroundImage = '';
+    }
+    this.bgLayerEl.style.filter = app.bgBlurPx > 0 && app.bgImageDataUrl ? `blur(${app.bgBlurPx}px)` : '';
+    this.bgDimEl.style.background =
+      app.bgImageDataUrl && app.bgDim > 0 ? `rgba(0, 0, 0, ${app.bgDim})` : 'rgba(0, 0, 0, 0)';
+  }
+
   private buildShell(): void {
     this.root.innerHTML = '';
+
+    // 0. Custom Background Layer + Dim overlay
+    this.bgLayerEl = document.createElement('div');
+    this.bgLayerEl.className = 'bg-layer';
+    this.bgDimEl = document.createElement('div');
+    this.bgDimEl.className = 'bg-dim-overlay';
+    this.root.appendChild(this.bgLayerEl);
+    this.root.appendChild(this.bgDimEl);
 
     // 1. Topbar
     const topbar = document.createElement('header');
@@ -233,15 +482,25 @@ export class AppUI {
           ${ICONS.reset}<span class="btn-label-desktop" data-i18n="reset"></span>
         </button>
         <button type="button" class="btn btn-icon" data-action="undo" title="Undo">${ICONS.undo}</button>
-        <button type="button" class="btn btn-icon" data-action="redo" title="Redo">${ICONS.redo}</button>
+        <button type="button" class="btn btn-icon desktop-only-btn" data-action="redo" title="Redo">${ICONS.redo}</button>
+        <button type="button" class="btn btn-danger" data-action="smash" title="Smash">
+          ${ICONS.smash}<span class="btn-label-desktop" data-i18n="smash"></span>
+        </button>
       </div>
       <div class="topbar-right">
-        <button type="button" class="btn btn-icon" data-action="toggle-keypad" title="Keypad">${ICONS.keypad}</button>
-        <button type="button" class="btn btn-icon" data-action="open-history" title="History">${ICONS.trophy}</button>
-        <button type="button" class="btn btn-icon" data-action="open-guide" title="Guide">${ICONS.help}</button>
-        <button type="button" class="btn btn-icon" data-action="open-settings" title="Settings">${ICONS.settings}</button>
-        <button type="button" class="btn btn-icon" data-action="toggle-theme" title="Theme"></button>
-        <button type="button" class="btn lang-pill" data-action="toggle-lang">VI</button>
+        <button type="button" class="btn" data-action="open-online">
+          ${ICONS.swords}<span class="rank-mini-pill" data-ref="rank-badge"></span>
+        </button>
+        <button type="button" class="btn btn-icon desktop-only-btn" data-action="open-tutorial" title="Tutorial">${ICONS.book}</button>
+        <button type="button" class="btn btn-icon desktop-only-btn" data-action="open-scramble-io" title="Scramble & Cloud">${ICONS.cloud}</button>
+        <button type="button" class="btn btn-icon desktop-only-btn" data-action="open-customize" title="Customize">${ICONS.palette}</button>
+        <button type="button" class="btn btn-icon desktop-only-btn" data-action="toggle-keypad" title="Keypad">${ICONS.keypad}</button>
+        <button type="button" class="btn btn-icon desktop-only-btn" data-action="open-history" title="Stats">${ICONS.trophy}</button>
+        <button type="button" class="btn btn-icon desktop-only-btn" data-action="open-settings" title="Settings">${ICONS.settings}</button>
+        <button type="button" class="btn btn-icon desktop-only-btn" data-action="open-account" title="Account">${ICONS.user}</button>
+        <button type="button" class="btn btn-icon desktop-only-btn" data-action="toggle-theme" title="Theme"></button>
+        <button type="button" class="btn lang-pill desktop-only-btn" data-action="toggle-lang">VI</button>
+        <button type="button" class="btn btn-icon mobile-only-btn" data-action="open-mobile-menu" title="Menu">${ICONS.menu}</button>
       </div>
     `;
     this.root.appendChild(topbar);
@@ -268,6 +527,23 @@ export class AppUI {
     this.solvedToastEl = document.createElement('div');
     this.solvedToastEl.className = 'solved-toast';
     stage.appendChild(this.solvedToastEl);
+
+    this.matchHudEl = document.createElement('div');
+    this.matchHudEl.className = 'match-hud';
+    stage.appendChild(this.matchHudEl);
+
+    this.tutorialDockEl = document.createElement('div');
+    this.tutorialDockEl.className = 'tutorial-dock';
+    stage.appendChild(this.tutorialDockEl);
+
+    this.smashOverlayEl = document.createElement('div');
+    this.smashOverlayEl.className = 'smash-overlay';
+    this.smashOverlayEl.innerHTML = `
+      <button type="button" class="btn btn-primary reassemble-pill" data-action="reassemble">
+        🧲 <span data-i18n="reassemble"></span>
+      </button>
+    `;
+    stage.appendChild(this.smashOverlayEl);
 
     this.moveTickerEl = document.createElement('div');
     this.moveTickerEl.className = 'move-ticker';
@@ -307,7 +583,7 @@ export class AppUI {
     this.modalBackdropEl.appendChild(this.modalCardEl);
     this.root.appendChild(this.modalBackdropEl);
 
-    // Cache DOM refs
+    // Cache refs
     this.timerEl = hud.querySelector('[data-ref="timer"]')!;
     this.movesValEl = hud.querySelector('[data-ref="moves"]')!;
     this.tpsValEl = hud.querySelector('[data-ref="tps"]')!;
@@ -315,10 +591,11 @@ export class AppUI {
     this.scrambleLineEl = hud.querySelector('[data-ref="scramble-line"]')!;
     this.undoBtn = topbar.querySelector('[data-action="undo"]')!;
     this.redoBtn = topbar.querySelector('[data-action="redo"]')!;
+    this.smashBtn = topbar.querySelector('[data-action="smash"]')!;
     this.keypadToggleBtn = topbar.querySelector('[data-action="toggle-keypad"]')!;
+    this.rankBadgeEl = topbar.querySelector('[data-ref="rank-badge"]')!;
     this.keypadGridEl = this.keypadDockEl.querySelector('[data-ref="keypad-grid"]')!;
 
-    // Populate quick rotation mini buttons (y, y', x, x') always accessible in tab bar
     const quickRotHost = this.keypadDockEl.querySelector('[data-ref="quick-rot"]')!;
     for (const moveId of QUICK_ROT_MOVES) {
       const btn = document.createElement('button');
@@ -330,7 +607,7 @@ export class AppUI {
       quickRotHost.appendChild(btn);
     }
 
-    // Bind topbar events
+    // Bind Topbar & Overlay Events
     topbar.querySelector('[data-action="scramble"]')?.addEventListener('click', () => {
       this.hideSolvedToast();
       this.handlers.onScramble();
@@ -341,17 +618,22 @@ export class AppUI {
     });
     this.undoBtn.addEventListener('click', () => this.handlers.onUndo());
     this.redoBtn.addEventListener('click', () => this.handlers.onRedo());
+    this.smashBtn.addEventListener('click', () => this.handlers.onSmashToggle());
+    this.smashOverlayEl
+      .querySelector('[data-action="reassemble"]')
+      ?.addEventListener('click', () => this.handlers.onSmashToggle());
+
+    topbar.querySelector('[data-action="open-online"]')?.addEventListener('click', () => this.openModalKind('online'));
+    topbar.querySelector('[data-action="open-tutorial"]')?.addEventListener('click', () => this.openModalKind('tutorial'));
+    topbar.querySelector('[data-action="open-scramble-io"]')?.addEventListener('click', () => this.openModalKind('scrambleIo'));
+    topbar.querySelector('[data-action="open-customize"]')?.addEventListener('click', () => this.openModalKind('customize'));
+    topbar.querySelector('[data-action="open-history"]')?.addEventListener('click', () => this.openModalKind('history'));
+    topbar.querySelector('[data-action="open-settings"]')?.addEventListener('click', () => this.openModalKind('settings'));
+    topbar.querySelector('[data-action="open-account"]')?.addEventListener('click', () => this.openModalKind('account'));
+    topbar.querySelector('[data-action="open-mobile-menu"]')?.addEventListener('click', () => this.openModalKind('mobileMenu'));
+
     this.keypadToggleBtn.addEventListener('click', () => {
       this.handlers.onSettingsChange({ keypadVisible: !this.settings.keypadVisible });
-    });
-    topbar.querySelector('[data-action="open-history"]')?.addEventListener('click', () => {
-      this.openModalKind('history');
-    });
-    topbar.querySelector('[data-action="open-guide"]')?.addEventListener('click', () => {
-      this.openModalKind('guide');
-    });
-    topbar.querySelector('[data-action="open-settings"]')?.addEventListener('click', () => {
-      this.openModalKind('settings');
     });
     topbar.querySelector('[data-action="toggle-theme"]')?.addEventListener('click', () => {
       this.handlers.onSettingsChange({ theme: this.settings.theme === 'dark' ? 'light' : 'dark' });
@@ -360,7 +642,6 @@ export class AppUI {
       this.handlers.onSettingsChange({ locale: this.settings.locale === 'vi' ? 'en' : 'vi' });
     });
 
-    // Keypad tab switching
     this.keypadDockEl.querySelectorAll<HTMLButtonElement>('.tab-btn').forEach((btn) => {
       btn.addEventListener('pointerdown', (e) => {
         e.preventDefault();
@@ -374,12 +655,11 @@ export class AppUI {
       });
     });
 
-    // Close modal on backdrop click or Esc
     this.modalBackdropEl.addEventListener('click', (e) => {
       if (e.target === this.modalBackdropEl) this.closeModal();
     });
     window.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && this.openModal !== 'none' && !this.listeningMoveId) {
+      if (e.key === 'Escape' && this.openModal !== 'none' && !this.listeningBindId) {
         this.closeModal();
       }
     });
@@ -390,23 +670,16 @@ export class AppUI {
     this.desktopHintEl.style.display = this.settings.keypadVisible ? 'none' : '';
   }
 
-  /**
-   * Binds instant zero-delay pointerdown trigger for virtual buttons.
-   * Supports rapid multi-touch thumb presses with zero 300ms click delay.
-   */
   private attachInstantMovePointer(btn: HTMLElement, moveId: MoveId): void {
     btn.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       btn.classList.add('is-pressed');
       this.handlers.onMoveInput(moveId);
     });
-
     const release = () => btn.classList.remove('is-pressed');
     btn.addEventListener('pointerup', release);
     btn.addEventListener('pointercancel', release);
     btn.addEventListener('pointerleave', release);
-
-    // Prevent Enter/Space double-trigger if button somehow receives focus
     btn.addEventListener('click', (e) => e.preventDefault());
   }
 
@@ -419,7 +692,7 @@ export class AppUI {
       btn.type = 'button';
       btn.className = 'move-btn';
       btn.dataset.move = moveId;
-      btn.dataset.face = moveId[0].toUpperCase() === moveId[0] ? moveId[0] : moveId[0].toUpperCase();
+      btn.dataset.face = moveId[0].toUpperCase();
       if (moveId[0] === 'x' || moveId[0] === 'y' || moveId[0] === 'z') {
         btn.dataset.face = moveId[0];
       }
@@ -459,294 +732,78 @@ export class AppUI {
 
   private updateCameraBadge(): void {
     const dict = getDict(this.settings.locale);
-    if (this.settings.cameraMode === 'orbit') {
-      this.cameraBadgeEl.innerHTML = `
-        <span>${dict.orbitHint}</span>
-        <button type="button" class="camera-reset-btn" data-action="reset-cam">${ICONS.camera} ${dict.resetCamera}</button>
-      `;
-      this.cameraBadgeEl
-        .querySelector('[data-action="reset-cam"]')
-        ?.addEventListener('click', () => this.handlers.onResetCamera());
-    } else {
-      this.cameraBadgeEl.textContent = dict.peekHint;
-    }
+    const fCol = basisAxisColor(this.currentBasis.F, this.appearance.faceColors);
+    const uCol = basisAxisColor(this.currentBasis.U, this.appearance.faceColors);
+    const rCol = basisAxisColor(this.currentBasis.R, this.appearance.faceColors);
+
+    const axisDots = this.settings.dynamicAxis
+      ? `<span>F<i class="axis-dot" style="background:${fCol}"></i> U<i class="axis-dot" style="background:${uCol}"></i> R<i class="axis-dot" style="background:${rCol}"></i></span>`
+      : `<span>${dict.peekHint}</span>`;
+
+    this.cameraBadgeEl.innerHTML = `
+      ${axisDots}
+      <button type="button" class="camera-reset-btn" data-action="reset-cam">${ICONS.camera} ${dict.resetCamera}</button>
+    `;
+    this.cameraBadgeEl
+      .querySelector('[data-action="reset-cam"]')
+      ?.addEventListener('click', () => this.handlers.onResetCamera());
   }
 
   private updateDesktopHint(): void {
+    const isVi = this.settings.locale === 'vi';
     if (this.settings.keyPreset === 'cstimer') {
       this.desktopHintEl.innerHTML = `
         <span><kbd>I</kbd>/<kbd>K</kbd> R/R'</span>
         <span><kbd>J</kbd>/<kbd>F</kbd> U/U'</span>
         <span><kbd>H</kbd>/<kbd>G</kbd> F/F'</span>
-        <span><kbd>D</kbd>/<kbd>E</kbd> L/L'</span>
-        <span><kbd>Space</kbd> Scramble</span>
+        <span>${isVi ? 'Kéo/Cuộn trên khối = Xoay' : 'Drag/Wheel on cube = Turn'}</span>
       `;
     } else {
       this.desktopHintEl.innerHTML = `
         <span><kbd>R</kbd><kbd>L</kbd><kbd>U</kbd><kbd>D</kbd><kbd>F</kbd><kbd>B</kbd></span>
-        <span><kbd>Shift</kbd> = '</span>
-        <span><kbd>Alt</kbd> = Wide</span>
-        <span><kbd>M</kbd><kbd>E</kbd><kbd>S</kbd></span>
-        <span><kbd>↑↓←→</kbd> x/y</span>
-        <span><kbd>Space</kbd> Scramble</span>
+        <span><kbd>Shift</kbd>='</span>
+        <span><kbd>Alt</kbd>=Wide</span>
+        <span>${isVi ? 'Kéo/Cuộn khối = Xoay • Kéo nền = Góc nhìn' : 'Drag/Wheel cube = Turn • Drag bg = Orbit'}</span>
       `;
     }
-  }
-
-  private openModalKind(kind: ModalKind): void {
-    this.openModal = kind;
-    this.listeningMoveId = null;
-    this.renderModalContent();
-    this.modalBackdropEl.classList.add('is-open');
-  }
-
-  public closeModal(): void {
-    this.openModal = 'none';
-    this.listeningMoveId = null;
-    this.modalBackdropEl.classList.remove('is-open');
   }
 
   private renderModalContent(): void {
-    if (this.openModal === 'settings') this.renderSettingsModal();
-    else if (this.openModal === 'guide') this.renderGuideModal();
-    else if (this.openModal === 'history') this.renderHistoryModal();
-  }
-
-  private renderSettingsModal(): void {
-    const dict = getDict(this.settings.locale);
-    const speedText =
-      this.settings.speedMs === 0 ? dict.speedInstant : `${this.settings.speedMs}ms`;
-
-    this.modalCardEl.innerHTML = `
-      <div class="modal-header">
-        <h2>${dict.settingsTitle}</h2>
-        <button type="button" class="btn btn-icon" data-action="close-modal">${ICONS.close}</button>
-      </div>
-      <div class="modal-body">
-        <div class="setting-group">
-          <div class="setting-row">
-            <span class="setting-label">${dict.speedLabel}</span>
-            <strong style="font-family:var(--font-mono);color:var(--accent)" data-ref="speed-readout">${speedText}</strong>
-          </div>
-          <input type="range" class="range-input" min="0" max="220" step="10" value="${this.settings.speedMs}" data-ref="speed-slider" />
-          <div class="setting-row setting-desc">
-            <span>${dict.speedInstant}</span>
-            <span>${dict.speedFast} (~80ms)</span>
-            <span>${dict.speedSmooth}</span>
-          </div>
-        </div>
-
-        <div class="setting-group">
-          <span class="setting-label">${dict.cubeStyleLabel}</span>
-          <div class="seg-control">
-            <button type="button" class="seg-btn ${this.settings.cubeStyle === 'stickered' ? 'is-active' : ''}" data-style="stickered">${dict.styleStickered}</button>
-            <button type="button" class="seg-btn ${this.settings.cubeStyle === 'stickerless' ? 'is-active' : ''}" data-style="stickerless">${dict.styleStickerless}</button>
-          </div>
-        </div>
-
-        <div class="setting-group">
-          <span class="setting-label">${dict.cameraModeLabel}</span>
-          <div class="seg-control">
-            <button type="button" class="seg-btn ${this.settings.cameraMode === 'peek' ? 'is-active' : ''}" data-cam="peek">${dict.cameraPeek}</button>
-            <button type="button" class="seg-btn ${this.settings.cameraMode === 'orbit' ? 'is-active' : ''}" data-cam="orbit">${dict.cameraOrbit}</button>
-          </div>
-        </div>
-
-        <div class="setting-group">
-          <span class="setting-label">${dict.keyPresetLabel}</span>
-          <div class="seg-control">
-            <button type="button" class="seg-btn ${this.settings.keyPreset === 'notation' ? 'is-active' : ''}" data-preset="notation">${dict.presetNotation}</button>
-            <button type="button" class="seg-btn ${this.settings.keyPreset === 'cstimer' ? 'is-active' : ''}" data-preset="cstimer">${dict.presetCstimer}</button>
-          </div>
-          <div class="setting-desc">${this.settings.keyPreset === 'notation' ? dict.presetNotationDesc : dict.presetCstimerDesc}</div>
-        </div>
-
-        <div class="setting-row">
-          <span class="setting-label">${dict.audioLabel}</span>
-          <button type="button" class="toggle-switch" role="switch" aria-checked="${this.settings.soundEnabled}" data-toggle="sound"></button>
-        </div>
-
-        <div class="setting-row">
-          <span class="setting-label">${dict.hapticsLabel}</span>
-          <button type="button" class="toggle-switch" role="switch" aria-checked="${this.settings.hapticsEnabled}" data-toggle="haptics"></button>
-        </div>
-
-        <div class="setting-group">
-          <div class="setting-row">
-            <span class="setting-label">${dict.rebindTitle}</span>
-            <button type="button" class="btn" style="height:28px;font-size:12px" data-action="reset-bindings">${dict.resetBindings}</button>
-          </div>
-          <div class="setting-desc">${dict.rebindHint}</div>
-          <div class="rebind-grid" data-ref="rebind-grid"></div>
-        </div>
-      </div>
-    `;
-
-    this.modalCardEl
-      .querySelector('[data-action="close-modal"]')
-      ?.addEventListener('click', () => this.closeModal());
-
-    const slider = this.modalCardEl.querySelector<HTMLInputElement>('[data-ref="speed-slider"]');
-    const readout = this.modalCardEl.querySelector<HTMLElement>('[data-ref="speed-readout"]');
-    slider?.addEventListener('input', () => {
-      const val = Number(slider.value);
-      if (readout) readout.textContent = val === 0 ? dict.speedInstant : `${val}ms`;
-      this.handlers.onSettingsChange({ speedMs: val });
-    });
-
-    this.modalCardEl.querySelectorAll<HTMLButtonElement>('[data-style]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        this.handlers.onSettingsChange({ cubeStyle: btn.dataset.style as CubeVisualStyle });
-      });
-    });
-
-    this.modalCardEl.querySelectorAll<HTMLButtonElement>('[data-cam]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        this.handlers.onSettingsChange({ cameraMode: btn.dataset.cam as CameraMode });
-      });
-    });
-
-    this.modalCardEl.querySelectorAll<HTMLButtonElement>('[data-preset]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        this.handlers.onSettingsChange({ keyPreset: btn.dataset.preset as KeyPresetId });
-      });
-    });
-
-    this.modalCardEl.querySelector('[data-toggle="sound"]')?.addEventListener('click', () => {
-      this.handlers.onSettingsChange({ soundEnabled: !this.settings.soundEnabled });
-    });
-    this.modalCardEl.querySelector('[data-toggle="haptics"]')?.addEventListener('click', () => {
-      this.handlers.onSettingsChange({ hapticsEnabled: !this.settings.hapticsEnabled });
-    });
-    this.modalCardEl.querySelector('[data-action="reset-bindings"]')?.addEventListener('click', () => {
-      this.handlers.onResetBindings();
-      this.renderKeypadButtons();
-      this.renderSettingsModal();
-    });
-
-    // Populate rebindable moves
-    const rebindGrid = this.modalCardEl.querySelector('[data-ref="rebind-grid"]')!;
-    for (const moveId of ALL_MOVE_IDS) {
-      const row = document.createElement('div');
-      row.className = 'rebind-item';
-      const isListening = this.listeningMoveId === moveId;
-      const comboLabel = isListening
-        ? dict.rebindListening
-        : formatComboLabel(this.keymap.getPrimaryCombo(moveId));
-      row.innerHTML = `
-        <span class="rebind-move">${moveId}</span>
-        <button type="button" class="rebind-key-btn ${isListening ? 'is-listening' : ''}">${comboLabel}</button>
-      `;
-      row.querySelector('button')?.addEventListener('click', () => {
-        this.listeningMoveId = moveId;
-        this.renderSettingsModal();
-        this.handlers.onStartRebind(moveId, () => {
-          this.listeningMoveId = null;
-          this.renderKeypadButtons();
-          if (this.openModal === 'settings') this.renderSettingsModal();
-        });
-      });
-      rebindGrid.appendChild(row);
-    }
-  }
-
-  private renderGuideModal(): void {
-    const dict = getDict(this.settings.locale);
-    const keyChips = ALL_MOVE_IDS.map((moveId) => {
-      const label = formatComboLabel(this.keymap.getPrimaryCombo(moveId));
-      return `<div class="keymap-chip"><span>${moveId}</span><kbd>${label}</kbd></div>`;
-    }).join('');
-
-    this.modalCardEl.innerHTML = `
-      <div class="modal-header">
-        <h2>${dict.guideTitle}</h2>
-        <button type="button" class="btn btn-icon" data-action="close-modal">${ICONS.close}</button>
-      </div>
-      <div class="modal-body">
-        <div class="setting-group">
-          <span class="setting-label">${dict.guideNotationTitle}</span>
-          <ul class="guide-list">
-            <li>${dict.guideNotationFaces}</li>
-            <li>${dict.guideNotationPrime}</li>
-            <li>${dict.guideNotationSlice}</li>
-            <li>${dict.guideNotationWide}</li>
-            <li>${dict.guideNotationCube}</li>
-          </ul>
-        </div>
-        <div class="setting-group">
-          <span class="setting-label">${dict.guideShortcutsTitle}</span>
-          <ul class="guide-list">
-            <li>${dict.guideShortcutSpace}</li>
-            <li>${dict.guideShortcutUndo}</li>
-            <li>${dict.guideShortcutDrag}</li>
-          </ul>
-        </div>
-        <div class="setting-group">
-          <span class="setting-label">${dict.guideCurrentMap} (${this.settings.keyPreset === 'notation' ? dict.presetNotation : dict.presetCstimer})</span>
-          <div class="keymap-summary-grid">${keyChips}</div>
-        </div>
-      </div>
-    `;
-
-    this.modalCardEl
-      .querySelector('[data-action="close-modal"]')
-      ?.addEventListener('click', () => this.closeModal());
-  }
-
-  private renderHistoryModal(): void {
-    const dict = getDict(this.settings.locale);
-    const records = this.timer.getRecords();
-    const best = this.timer.getBestRecord();
-    const ao5 = this.timer.getAo5();
-
-    const listHtml =
-      records.length === 0
-        ? `<div class="setting-desc" style="text-align:center;padding:18px 8px">${dict.historyEmpty}</div>`
-        : records
-            .map(
-              (r, idx) => `
-          <div class="history-row">
-            <div>
-              <span class="history-time">#${records.length - idx} • ${formatTimeMs(r.timeMs)}</span>
-              <div class="history-meta">${r.scramble}</div>
-            </div>
-            <div class="history-meta" style="text-align:right;white-space:nowrap">
-              <div>${r.moves} ${dict.movesLabel.toLowerCase()}</div>
-              <div>${r.tps.toFixed(1)} TPS</div>
-            </div>
-          </div>
-        `,
-            )
-            .join('');
-
-    this.modalCardEl.innerHTML = `
-      <div class="modal-header">
-        <h2>${dict.historyTitle}</h2>
-        <button type="button" class="btn btn-icon" data-action="close-modal">${ICONS.close}</button>
-      </div>
-      <div class="modal-body">
-        <div class="history-summary">
-          <div class="history-stat-box"><span>${dict.pbLabel}</span><strong>${best ? formatTimeMs(best.timeMs) : '--'}</strong></div>
-          <div class="history-stat-box"><span>${dict.ao5Label}</span><strong>${ao5 !== null ? formatTimeMs(ao5) : '--'}</strong></div>
-          <div class="history-stat-box"><span>${dict.historySolves}</span><strong>${records.length}</strong></div>
-        </div>
-        ${
-          records.length > 0
-            ? `<div style="display:flex;justify-content:flex-end">
-                <button type="button" class="btn" style="height:30px;font-size:12px" data-action="clear-history">${dict.historyClear}</button>
-              </div>`
-            : ''
-        }
-        <div class="history-list">${listHtml}</div>
-      </div>
-    `;
-
-    this.modalCardEl
-      .querySelector('[data-action="close-modal"]')
-      ?.addEventListener('click', () => this.closeModal());
-    this.modalCardEl.querySelector('[data-action="clear-history"]')?.addEventListener('click', () => {
-      this.handlers.onClearHistory();
-      this.renderHistoryModal();
+    renderModalByKind(this.openModal, {
+      card: this.modalCardEl,
+      settings: this.settings,
+      appearance: this.appearance,
+      explodeFactor: this.explodeFactor,
+      keymap: this.keymap,
+      timer: this.timer,
+      cloud: this.cloud,
+      matchmaking: this.matchmaking,
+      getMoveHistory: this.handlers.getMoveHistory,
+      listeningBindId: this.listeningBindId,
+      setListeningBindId: (id) => {
+        this.listeningBindId = id;
+      },
+      keybindTab: this.keybindTab,
+      setKeybindTab: (t) => {
+        this.keybindTab = t;
+      },
+      closeModal: () => this.closeModal(),
+      openModal: (k) => this.openModalKind(k),
+      rerender: () => {
+        this.renderKeypadButtons();
+        this.renderModalContent();
+      },
+      onSettingsChange: this.handlers.onSettingsChange,
+      onAppearanceChange: this.handlers.onAppearanceChange,
+      onResetAppearance: this.handlers.onResetAppearance,
+      onExplodeChange: this.handlers.onExplodeChange,
+      onStartRebind: this.handlers.onStartRebind,
+      onClearBinding: this.handlers.onClearBinding,
+      onResetBindings: this.handlers.onResetBindings,
+      onImportScramble: this.handlers.onImportScramble,
+      onResumeSavedSlot: this.handlers.onResumeSavedSlot,
+      onStartTutorialStep: this.handlers.onStartTutorialStep,
+      onClearHistory: this.handlers.onClearHistory,
     });
   }
 }

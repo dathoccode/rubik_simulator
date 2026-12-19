@@ -1,22 +1,28 @@
 import './styles/main.css';
+import { CloudService } from './cloud/cloudService';
+import { MatchmakingManager } from './cloud/matchmaking';
 import { CubeState, generateScramble } from './core/cubeState';
 import { AdaptiveMoveQueue, type MoveSource } from './core/moveQueue';
-import { getMoveSpec } from './core/moves';
+import { getMoveSpec, mapViewRelativeMove, parseNotation } from './core/moves';
 import { SpeedcubeTimer } from './core/timer';
-import type { MoveId } from './core/types';
+import type { ActionId, CustomAppearance, MoveId, SavedScrambleSlot } from './core/types';
 import { AudioHaptics } from './input/audioHaptics';
 import { KeyboardHandler } from './input/keyboardHandler';
 import { KeymapStore } from './input/keymaps';
-import { CubeScene } from './render/cubeScene';
-import { AppUI, type AppSettings } from './ui/appUI';
+import { CubePointerInteraction } from './render/cubeInteraction';
+import { CubeScene, DEFAULT_WCA_COLORS } from './render/cubeScene';
+import { BEGINNER_STEPS, getStepSetupMoves, getStepSolutionMoves } from './tutorial/beginnerGuide';
+import { AppUI, type TutorialDockState } from './ui/appUI';
+import type { AppSettings } from './ui/modals';
 
-const SETTINGS_STORAGE_KEY = 'cubezero.settings.v1';
+const SETTINGS_STORAGE_KEY = 'cubezero.settings.v2';
+const APPEARANCE_STORAGE_KEY = 'cubezero.appearance.v1';
 
 function detectTouchPrimary(): boolean {
   if (typeof window === 'undefined') return false;
   return (
     window.matchMedia('(pointer: coarse)').matches ||
-    window.innerWidth <= 768 ||
+    window.innerWidth <= 820 ||
     'ontouchstart' in window
   );
 }
@@ -28,7 +34,9 @@ function loadSettings(): AppSettings {
     locale: 'vi',
     speedMs: 80,
     cubeStyle: 'stickered',
-    cameraMode: 'peek',
+    cameraMode: 'orbit',
+    dynamicAxis: true,
+    mouseCubeEnabled: true,
     keyPreset: 'notation',
     soundEnabled: true,
     hapticsEnabled: true,
@@ -42,7 +50,6 @@ function loadSettings(): AppSettings {
     return {
       ...defaults,
       ...parsed,
-      // Always default virtual keypad ON on mobile/compact screens on load
       keypadVisible: isCompactOrTouch ? true : (parsed.keypadVisible ?? false),
     };
   } catch {
@@ -54,7 +61,44 @@ function saveSettings(settings: AppSettings): void {
   try {
     localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
   } catch {
-    // Ignore storage errors
+    // ignore
+  }
+}
+
+function createDefaultAppearance(): CustomAppearance {
+  return {
+    bgPreset: 'default',
+    bgImageDataUrl: null,
+    bgBlurPx: 4,
+    bgDim: 0.35,
+    faceColors: { ...DEFAULT_WCA_COLORS },
+    faceImages: {},
+    centerLogoDataUrl: null,
+  };
+}
+
+function loadAppearance(): CustomAppearance {
+  const defaults = createDefaultAppearance();
+  try {
+    const raw = localStorage.getItem(APPEARANCE_STORAGE_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Partial<CustomAppearance>;
+    return {
+      ...defaults,
+      ...parsed,
+      faceColors: { ...DEFAULT_WCA_COLORS, ...(parsed.faceColors ?? {}) },
+      faceImages: { ...(parsed.faceImages ?? {}) },
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+function saveAppearance(app: CustomAppearance): void {
+  try {
+    localStorage.setItem(APPEARANCE_STORAGE_KEY, JSON.stringify(app));
+  } catch {
+    // Storage quota exceeded on very large uploaded images: keep in memory for current session
   }
 }
 
@@ -63,6 +107,7 @@ function bootstrap(): void {
   if (!root) return;
 
   let settings = loadSettings();
+  let appearance = loadAppearance();
   document.documentElement.dataset.theme = settings.theme;
   document.documentElement.lang = settings.locale;
 
@@ -74,9 +119,38 @@ function bootstrap(): void {
   audio.setHapticsEnabled(settings.hapticsEnabled);
 
   let scene!: CubeScene;
+  let interaction!: CubePointerInteraction;
   let ui!: AppUI;
   let keyboard!: KeyboardHandler;
   let wasSolvedBeforeMove = true;
+
+  // Interactive 7-step tutorial session state
+  let tutorialState: TutorialDockState = {
+    active: false,
+    stepIndex: 0,
+    cursor: 0,
+    wrongFlash: false,
+    completed: false,
+  };
+  let tutorialAutoTimer: number | null = null;
+
+  const cloud = new CloudService((profile) => {
+    ui?.updateProfileBadge(profile);
+  });
+
+  const matchmaking = new MatchmakingManager({
+    onStateChange: (mState) => {
+      ui?.updateMatchHud(mState);
+    },
+    onStartRace: (scrambleNotation) => {
+      stopTutorial();
+      applyScrambleNotation(scrambleNotation, false);
+    },
+    onMatchFinished: (result) => {
+      audio.playSolvedChime();
+      void cloud.applyRankedMatchResult(result.won, result.eloDelta, result.myTimeMs);
+    },
+  });
 
   const moveQueue = new AdaptiveMoveQueue(
     {
@@ -90,14 +164,19 @@ function bootstrap(): void {
         scene.finishTurnAnimation(moveId);
         cubeState.applyMove(moveId);
 
-        // Check solved transition only when a scramble solve is active
         if (source === 'user' || source === 'undo' || source === 'redo') {
           const solvedNow = cubeState.isSolved();
           if (solvedNow && !wasSolvedBeforeMove && timer.getPhase() === 'running') {
             const result = timer.onCubeSolved(performance.now());
             if (result) {
               audio.playSolvedChime();
-              ui.showSolvedToast(result.record, result.isNewPB);
+              void cloud.syncSolveRecord(result.record);
+
+              if (matchmaking.isPlaying()) {
+                matchmaking.reportMySolve(result.record.timeMs);
+              } else {
+                ui.showSolvedToast(result.record, result.isNewPB);
+              }
               ui.updateStatsDisplay(result.record.timeMs, result.record.moves, result.record.tps);
             }
           }
@@ -115,42 +194,111 @@ function bootstrap(): void {
     settings.speedMs,
   );
 
-  const handleUserMove = (moveId: MoveId, fromKeyboard = false): void => {
-    const spec = getMoveSpec(moveId);
+  const stopTutorial = (): void => {
+    if (tutorialAutoTimer !== null) {
+      window.clearInterval(tutorialAutoTimer);
+      tutorialAutoTimer = null;
+    }
+    if (tutorialState.active) {
+      tutorialState = { ...tutorialState, active: false };
+      ui.updateTutorialDock(tutorialState);
+    }
+  };
+
+  const executePhysicalMove = (
+    physicalMove: MoveId,
+    fromKeyboard = false,
+    logicalDisplayMove?: MoveId,
+  ): void => {
+    if (scene.isSmashed()) return;
+
+    const spec = getMoveSpec(physicalMove);
     const now = performance.now();
 
-    // Start/increment timer immediately on input (zero animation delay for accurate speedcubing timing)
+    // Interactive Tutorial practice checking
+    if (tutorialState.active && !tutorialState.completed) {
+      const step = BEGINNER_STEPS[tutorialState.stepIndex];
+      const expectedMoves = getStepSolutionMoves(step);
+      const expected = expectedMoves[tutorialState.cursor];
+      const checkedMove = logicalDisplayMove ?? physicalMove;
+
+      if (checkedMove === expected || physicalMove === expected) {
+        tutorialState.cursor += 1;
+        tutorialState.wrongFlash = false;
+        if (tutorialState.cursor >= expectedMoves.length) {
+          tutorialState.completed = true;
+          audio.playSolvedChime();
+        }
+        ui.updateTutorialDock(tutorialState);
+      } else {
+        tutorialState.wrongFlash = true;
+        ui.updateTutorialDock(tutorialState);
+        window.setTimeout(() => {
+          tutorialState.wrongFlash = false;
+          ui.updateTutorialDock(tutorialState);
+        }, 420);
+      }
+    }
+
     timer.onUserMove(spec.countsAsTurn, now);
     audio.playTurnClick(spec.category === 'rotation');
 
-    moveQueue.enqueue(moveId, 'user');
-
-    // Immediate same-tick render for zero-frame-lag perceived response!
+    moveQueue.enqueue(physicalMove, 'user');
     scene.renderNow();
 
+    if (matchmaking.isPlaying()) {
+      matchmaking.sendMyMove(physicalMove);
+    }
+
     if (fromKeyboard && settings.keypadVisible) {
-      ui.flashMoveButton(moveId);
+      ui.flashMoveButton(logicalDisplayMove ?? physicalMove);
     }
 
     ui.updateStatsDisplay(timer.getElapsedMs(now), timer.getTurnCount(), timer.getTps(now));
   };
 
-  const handleScramble = (): void => {
+  /** Dispatches a logical user move (mapped through Dynamic View Axis when enabled). */
+  const handleLogicalUserMove = (logicalMove: MoveId, fromKeyboard = false): void => {
+    const physicalMove = settings.dynamicAxis
+      ? mapViewRelativeMove(logicalMove, scene.cameraController.getSnappedBasis())
+      : logicalMove;
+    executePhysicalMove(physicalMove, fromKeyboard, logicalMove);
+  };
+
+  const applyScrambleNotation = (notation: string, animated: boolean): void => {
+    const moves = parseNotation(notation);
     moveQueue.cancelAll();
     cubeState.reset();
-    const scramble = generateScramble(20);
-    cubeState.applyMoves(scramble.quarterMoves);
-    scene.syncFromState(cubeState);
-    scene.renderNow();
 
-    wasSolvedBeforeMove = false;
-    timer.armForScramble(scramble.notation);
+    if (animated) {
+      scene.syncFromState(cubeState);
+      scene.renderNow();
+      wasSolvedBeforeMove = false;
+      for (const m of moves) {
+        moveQueue.enqueue(m, 'scramble');
+      }
+    } else {
+      cubeState.applyMoves(moves);
+      scene.syncFromState(cubeState);
+      scene.renderNow();
+      wasSolvedBeforeMove = false;
+    }
+
+    timer.armForScramble(notation);
     ui.updateScrambleBanner();
     ui.updateStatsDisplay(0, 0, 0);
     audio.playTurnClick(true);
   };
 
+  const handleScramble = (): void => {
+    stopTutorial();
+    if (matchmaking.isActive()) matchmaking.leaveMatch();
+    const scramble = generateScramble(20);
+    applyScrambleNotation(scramble.notation, false);
+  };
+
   const handleReset = (): void => {
+    stopTutorial();
     moveQueue.cancelAll();
     cubeState.reset();
     scene.syncFromState(cubeState);
@@ -163,6 +311,7 @@ function bootstrap(): void {
   };
 
   const handleUndo = (): void => {
+    if (scene.isSmashed()) return;
     const inv = moveQueue.undo();
     if (inv) {
       audio.playTurnClick(false);
@@ -171,6 +320,7 @@ function bootstrap(): void {
   };
 
   const handleRedo = (): void => {
+    if (scene.isSmashed()) return;
     const move = moveQueue.redo();
     if (move) {
       audio.playTurnClick(false);
@@ -178,42 +328,149 @@ function bootstrap(): void {
     }
   };
 
-  ui = new AppUI(root, settings, keymap, timer, {
-    onMoveInput: (moveId) => handleUserMove(moveId, false),
+  const handleSmashToggle = (): void => {
+    if (scene.getPhysicsPhase() === 'smashed') {
+      audio.playReassembleSound();
+      scene.reassemble();
+    } else if (scene.getPhysicsPhase() === 'normal') {
+      moveQueue.flushAll();
+      audio.playSmashSound();
+      scene.smash();
+    }
+  };
+
+  const startTutorialStep = (stepIndex: number): void => {
+    if (tutorialAutoTimer !== null) {
+      window.clearInterval(tutorialAutoTimer);
+      tutorialAutoTimer = null;
+    }
+    if (matchmaking.isActive()) matchmaking.leaveMatch();
+
+    const step = BEGINNER_STEPS[stepIndex];
+    const setupMoves = getStepSetupMoves(step);
+
+    moveQueue.cancelAll();
+    cubeState.reset();
+    cubeState.applyMoves(setupMoves);
+    scene.syncFromState(cubeState);
+    scene.cameraController.resetView();
+    scene.renderNow();
+
+    wasSolvedBeforeMove = false;
+    timer.reset();
+    ui.updateScrambleBanner();
+    ui.updateStatsDisplay(0, 0, 0);
+
+    tutorialState = {
+      active: true,
+      stepIndex,
+      cursor: 0,
+      wrongFlash: false,
+      completed: false,
+    };
+    ui.updateTutorialDock(tutorialState);
+  };
+
+  const runOneTutorialDemoStep = (): void => {
+    if (!tutorialState.active || tutorialState.completed) return;
+    const step = BEGINNER_STEPS[tutorialState.stepIndex];
+    const expected = getStepSolutionMoves(step)[tutorialState.cursor];
+    if (!expected) return;
+    executePhysicalMove(expected, false, expected);
+  };
+
+  const toggleTutorialAutoPlay = (): void => {
+    if (tutorialAutoTimer !== null) {
+      window.clearInterval(tutorialAutoTimer);
+      tutorialAutoTimer = null;
+      return;
+    }
+    runOneTutorialDemoStep();
+    tutorialAutoTimer = window.setInterval(() => {
+      if (!tutorialState.active || tutorialState.completed) {
+        if (tutorialAutoTimer !== null) {
+          window.clearInterval(tutorialAutoTimer);
+          tutorialAutoTimer = null;
+        }
+        return;
+      }
+      runOneTutorialDemoStep();
+    }, 520);
+  };
+
+  const handleResumeSavedSlot = (slot: SavedScrambleSlot): void => {
+    stopTutorial();
+    moveQueue.cancelAll();
+    cubeState.reset();
+    if (slot.scrambleNotation) {
+      try {
+        cubeState.applyMoves(parseNotation(slot.scrambleNotation));
+      } catch {
+        // ignore invalid saved scramble
+      }
+    }
+    if (slot.movesDone.length > 0) {
+      cubeState.applyMoves(slot.movesDone);
+    }
+    scene.syncFromState(cubeState);
+    scene.renderNow();
+
+    wasSolvedBeforeMove = cubeState.isSolved();
+    timer.resumeFromSaved(slot.scrambleNotation, slot.elapsedMs, slot.movesDone.length);
+    ui.updateScrambleBanner();
+    ui.updateStatsDisplay(slot.elapsedMs, slot.movesDone.length, timer.getTps());
+  };
+
+  const handleAction = (action: ActionId): void => {
+    switch (action) {
+      case 'act:scramble':
+        ui.hideSolvedToast();
+        handleScramble();
+        break;
+      case 'act:reset':
+        ui.hideSolvedToast();
+        handleReset();
+        break;
+      case 'act:undo':
+        handleUndo();
+        break;
+      case 'act:redo':
+        handleRedo();
+        break;
+      case 'act:smash':
+        handleSmashToggle();
+        break;
+      case 'act:resetCamera':
+        scene.cameraController.resetView();
+        break;
+    }
+  };
+
+  ui = new AppUI(root, settings, appearance, keymap, timer, cloud, matchmaking, {
+    onMoveInput: (moveId) => handleLogicalUserMove(moveId, false),
     onScramble: handleScramble,
     onReset: handleReset,
     onUndo: handleUndo,
     onRedo: handleRedo,
+    onSmashToggle: handleSmashToggle,
     onResetCamera: () => scene.cameraController.resetView(),
     onSettingsChange: (patch) => {
       settings = { ...settings, ...patch };
       saveSettings(settings);
 
-      if (patch.speedMs !== undefined) {
-        moveQueue.setBaseDurationMs(settings.speedMs);
-      }
-      if (patch.theme !== undefined) {
-        scene.setTheme(settings.theme);
-      }
+      if (patch.speedMs !== undefined) moveQueue.setBaseDurationMs(settings.speedMs);
+      if (patch.theme !== undefined) scene.setTheme(settings.theme);
       if (patch.cubeStyle !== undefined) {
         moveQueue.flushAll();
         scene.setVisualStyle(settings.cubeStyle, cubeState);
       }
-      if (patch.cameraMode !== undefined) {
-        scene.cameraController.setMode(settings.cameraMode);
-      }
-      if (patch.keyPreset !== undefined) {
-        keymap.setPreset(settings.keyPreset);
-      }
-      if (patch.soundEnabled !== undefined) {
-        audio.setSoundEnabled(settings.soundEnabled);
-      }
-      if (patch.hapticsEnabled !== undefined) {
-        audio.setHapticsEnabled(settings.hapticsEnabled);
-      }
+      if (patch.cameraMode !== undefined) scene.cameraController.setMode(settings.cameraMode);
+      if (patch.mouseCubeEnabled !== undefined) interaction.setEnabled(settings.mouseCubeEnabled);
+      if (patch.keyPreset !== undefined) keymap.setPreset(settings.keyPreset);
+      if (patch.soundEnabled !== undefined) audio.setSoundEnabled(settings.soundEnabled);
+      if (patch.hapticsEnabled !== undefined) audio.setHapticsEnabled(settings.hapticsEnabled);
 
       ui.updateSettings(settings);
-      // Force resize calculation when virtual keypad visibility toggles
       if (patch.keypadVisible !== undefined) {
         requestAnimationFrame(() => {
           const rect = ui.canvasHost.getBoundingClientRect();
@@ -221,47 +478,95 @@ function bootstrap(): void {
         });
       }
     },
-    onStartRebind: (moveId, done) => {
+    onAppearanceChange: (patch) => {
+      appearance = { ...appearance, ...patch };
+      saveAppearance(appearance);
+      ui.updateAppearance(appearance);
+      moveQueue.flushAll();
+      void scene.applyCustomAppearance(appearance, cubeState);
+    },
+    onResetAppearance: () => {
+      appearance = createDefaultAppearance();
+      saveAppearance(appearance);
+      ui.updateAppearance(appearance);
+      void scene.applyCustomAppearance(appearance, cubeState);
+    },
+    onExplodeChange: (factor) => {
+      moveQueue.flushAll();
+      scene.setExplodeFactor(factor, cubeState);
+      ui.setExplodeFactorDisplay(factor);
+    },
+    onStartRebind: (id, done) => {
       keyboard.startCapture((combo) => {
         if (combo) {
-          keymap.setCustomBinding(moveId, combo);
+          keymap.setCustomBinding(id, combo);
+          void cloud.syncKeybindsToCloud(keymap.exportOverrides());
         }
         done(combo);
       });
     },
+    onClearBinding: (id) => {
+      keymap.setCustomBinding(id, null);
+      void cloud.syncKeybindsToCloud(keymap.exportOverrides());
+    },
     onResetBindings: () => {
       keymap.resetPresetBindings();
+      void cloud.syncKeybindsToCloud(keymap.exportOverrides());
     },
+    onImportScramble: (notation, animated) => {
+      stopTutorial();
+      applyScrambleNotation(notation, animated);
+    },
+    onResumeSavedSlot: handleResumeSavedSlot,
+    onStartTutorialStep: startTutorialStep,
+    onTutorialDemoStep: runOneTutorialDemoStep,
+    onTutorialAutoPlay: toggleTutorialAutoPlay,
+    onTutorialResetCase: () => startTutorialStep(tutorialState.stepIndex),
+    onTutorialExit: stopTutorial,
     onClearHistory: () => {
       timer.clearRecords();
       ui.updateStatsDisplay(timer.getElapsedMs(), timer.getTurnCount(), timer.getTps());
     },
+    getMoveHistory: () => moveQueue.getMoveHistory(),
   });
 
-  scene = new CubeScene(ui.canvasHost, cubeState);
+  scene = new CubeScene(ui.canvasHost, cubeState, {
+    onBasisChange: (basis) => ui.updateViewBasis(basis),
+    onSmashPhaseChange: (phase) => ui.updateSmashState(phase === 'smashed'),
+  });
   scene.setTheme(settings.theme);
   scene.setVisualStyle(settings.cubeStyle, cubeState);
   scene.cameraController.setMode(settings.cameraMode);
+  void scene.applyCustomAppearance(appearance, cubeState);
+
+  // Direct raycast drag & wheel on cube faces; background drag passes cleanly to camera orbit!
+  interaction = new CubePointerInteraction(scene, scene.getDomElement(), (physicalMove) => {
+    executePhysicalMove(physicalMove, false);
+  });
+  interaction.setEnabled(settings.mouseCubeEnabled);
+
+  scene.cameraController.setOrbitGate((clientX, clientY) => {
+    if (!settings.mouseCubeEnabled || scene.isSmashed()) return true;
+    return interaction.hitTestCube(clientX, clientY) === null;
+  });
 
   keyboard = new KeyboardHandler(keymap, {
-    onMove: (moveId) => handleUserMove(moveId, true),
-    onUndo: handleUndo,
-    onRedo: handleRedo,
-    onScramble: () => {
-      ui.hideSolvedToast();
-      handleScramble();
-    },
-    onReset: () => {
-      ui.hideSolvedToast();
-      handleReset();
-    },
+    onMove: (moveId) => handleLogicalUserMove(moveId, true),
+    onAction: handleAction,
     isModalOpen: () => ui.isModalOpen(),
   });
 
   ui.updateScrambleBanner();
   ui.updateHistoryControls([], false, false);
 
-  // High-refresh animation & HUD loop
+  // Initialize Supabase session if configured (graceful offline/guest fallback)
+  void cloud.initialize().then(async () => {
+    if (cloud.isSignedIn()) {
+      const cloudKeys = await cloud.fetchCloudKeybinds();
+      if (cloudKeys) keymap.importOverrides(cloudKeys);
+    }
+  });
+
   let lastFrameTime = performance.now();
   const loop = (now: number) => {
     const dt = Math.min(50, Math.max(0, now - lastFrameTime));
@@ -280,7 +585,6 @@ function bootstrap(): void {
   };
   requestAnimationFrame(loop);
 
-  // Register lightweight PWA service worker in production
   if ('serviceWorker' in navigator && import.meta.env.PROD) {
     window.addEventListener('load', () => {
       navigator.serviceWorker.register('/sw.js').catch(() => {});

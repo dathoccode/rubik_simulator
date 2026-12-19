@@ -1,30 +1,55 @@
 import * as THREE from 'three';
 import type { CubeState } from '../core/cubeState';
 import { getMoveSpec } from '../core/moves';
-import type { CubeVisualStyle, FaceColor, FaceKey, MoveId, ThemeMode } from '../core/types';
+import type {
+  CubeVisualStyle,
+  CustomAppearance,
+  FaceColor,
+  FaceKey,
+  MoveId,
+  ThemeMode,
+  ViewBasis,
+} from '../core/types';
 import { CubeCameraController } from './cameraController';
 
 const CUBIE_SIZE = 0.96;
-const CUBIE_SPACING = 1.0;
+const BASE_SPACING = 1.0;
+const MAX_EXPLODE_EXTRA = 0.56;
+const SMASH_GRAVITY = -26;
+const SMASH_FLOOR_Y = -3.0;
+const REASSEMBLE_DURATION_MS = 560;
 
-/** Crisp WCA high-contrast speedcube color palette */
-const WCA_COLORS: Record<FaceColor, number> = {
-  W: 0xf8fafc, // Crisp white
-  Y: 0xffd500, // Vivid WCA yellow
-  G: 0x00a850, // Vibrant speedcube green
-  B: 0x0052cc, // Deep vivid WCA blue
-  R: 0xe11d38, // High-contrast speedcube red
-  O: 0xff6a00, // Bright unmistakable orange
+/** Crisp default WCA high-contrast speedcube color palette */
+export const DEFAULT_WCA_COLORS: Record<FaceColor, string> = {
+  W: '#f8fafc',
+  Y: '#ffd500',
+  G: '#00a850',
+  B: '#0052cc',
+  R: '#e11d38',
+  O: '#ff6a00',
 };
 
 const PLASTIC_DARK = 0x13161e;
 const PLASTIC_CORE = 0x1b202c;
 
 interface CubieMeshRecord {
+  id: number;
   group: THREE.Group;
   bodyMesh: THREE.Mesh;
   stickerMeshes: Partial<Record<FaceKey, THREE.Mesh>>;
 }
+
+interface SmashBody {
+  id: number;
+  homePos: THREE.Vector3;
+  homeQuat: THREE.Quaternion;
+  startPos: THREE.Vector3;
+  startQuat: THREE.Quaternion;
+  vel: THREE.Vector3;
+  angVel: THREE.Vector3;
+}
+
+type PhysicsPhase = 'normal' | 'smashed' | 'reassembling';
 
 function createRoundedSquareShape(size: number, radius: number): THREE.Shape {
   const half = size / 2;
@@ -42,7 +67,6 @@ function createRoundedSquareShape(size: number, radius: number): THREE.Shape {
   return shape;
 }
 
-/** Creates a smooth bevelled speedcube cubie body geometry */
 function createBevelledCubieGeometry(size: number, bevel: number): THREE.BufferGeometry {
   const inner = size - bevel * 2;
   const shape = createRoundedSquareShape(inner, bevel * 1.15);
@@ -58,7 +82,6 @@ function createBevelledCubieGeometry(size: number, bevel: number): THREE.BufferG
   return geom;
 }
 
-/** Creates a rounded sticker/tile cap geometry lying on +Z plane */
 function createTileGeometry(size: number, radius: number, thickness: number): THREE.BufferGeometry {
   const shape = createRoundedSquareShape(size, radius);
   const geom = new THREE.ExtrudeGeometry(shape, {
@@ -70,6 +93,17 @@ function createTileGeometry(size: number, radius: number, thickness: number): TH
     curveSegments: 5,
   });
   geom.center();
+
+  // Normalize planar UVs to [0..1] across the front face so custom sticker/logo textures fit cleanly!
+  const pos = geom.attributes.position;
+  const uv = geom.attributes.uv;
+  const half = size / 2;
+  for (let i = 0; i < pos.count; i++) {
+    const px = pos.getX(i);
+    const py = pos.getY(i);
+    uv.setXY(i, THREE.MathUtils.clamp((px + half) / size, 0, 1), THREE.MathUtils.clamp((py + half) / size, 0, 1));
+  }
+  uv.needsUpdate = true;
   return geom;
 }
 
@@ -85,6 +119,16 @@ const FACE_ORIENTATIONS: Record<
   D: { pos: [0, -1, 0], rot: [Math.PI / 2, 0, 0] },
 };
 
+/** Maps a solved cubie coordinate (x,y,z) on a face to its (col 0..2, row 0..2) grid tile for Picture Cube slicing */
+function getFaceGridTile(face: FaceKey, x: number, y: number, z: number): { col: number; row: number } {
+  if (face === 'F') return { col: x + 1, row: 1 - y };
+  if (face === 'B') return { col: 1 - x, row: 1 - y };
+  if (face === 'R') return { col: 1 - z, row: 1 - y };
+  if (face === 'L') return { col: z + 1, row: 1 - y };
+  if (face === 'U') return { col: x + 1, row: z + 1 };
+  return { col: x + 1, row: 1 - z }; // D
+}
+
 export class CubeScene {
   private container: HTMLElement;
   private renderer: THREE.WebGLRenderer;
@@ -95,16 +139,37 @@ export class CubeScene {
   private cubeRoot = new THREE.Group();
   private pivotGroup = new THREE.Group();
   private cubieMeshes = new Map<number, CubieMeshRecord>();
+  private pickableMeshes: THREE.Mesh[] = [];
   private activeCubieIds: number[] = [];
   private activeMoveId: MoveId | null = null;
 
   private visualStyle: CubeVisualStyle = 'stickered';
+  private explodeFactor = 0;
+  private physicsPhase: PhysicsPhase = 'normal';
+  private smashBodies: SmashBody[] = [];
+  private reassembleElapsedMs = 0;
+  private onSmashPhaseChange?: (phase: PhysicsPhase) => void;
+
   private bodyGeometry: THREE.BufferGeometry;
   private stickeredTileGeom: THREE.BufferGeometry;
   private stickerlessTileGeom: THREE.BufferGeometry;
   private bodyMaterial: THREE.MeshStandardMaterial;
   private stickerlessBodyMaterial: THREE.MeshStandardMaterial;
   private faceMaterials: Record<FaceColor, THREE.MeshStandardMaterial>;
+  private customTileMaterials: THREE.MeshStandardMaterial[] = [];
+  private customTextures: THREE.Texture[] = [];
+
+  private appearance: CustomAppearance = {
+    bgPreset: 'default',
+    bgImageDataUrl: null,
+    bgBlurPx: 4,
+    bgDim: 0.35,
+    faceColors: { ...DEFAULT_WCA_COLORS },
+    faceImages: {},
+    centerLogoDataUrl: null,
+  };
+  private loadedFaceImages = new Map<FaceKey, HTMLImageElement>();
+  private loadedCenterLogo: HTMLImageElement | null = null;
 
   private ambientLight: THREE.AmbientLight;
   private keyLight: THREE.DirectionalLight;
@@ -114,8 +179,16 @@ export class CubeScene {
   private dirty = true;
   private resizeObserver: ResizeObserver;
 
-  constructor(container: HTMLElement, initialState: CubeState) {
+  constructor(
+    container: HTMLElement,
+    initialState: CubeState,
+    callbacks?: {
+      onBasisChange?: (basis: ViewBasis) => void;
+      onSmashPhaseChange?: (phase: PhysicsPhase) => void;
+    },
+  ) {
     this.container = container;
+    this.onSmashPhaseChange = callbacks?.onSmashPhaseChange;
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
@@ -137,16 +210,18 @@ export class CubeScene {
     const width = Math.max(1, rect.width || window.innerWidth);
     const height = Math.max(1, rect.height || window.innerHeight * 0.55);
 
-    this.camera = new THREE.PerspectiveCamera(36, width / height, 0.1, 100);
-    this.cameraController = new CubeCameraController(this.camera, this.renderer.domElement, () => {
-      this.markDirty();
-    });
+    this.camera = new THREE.PerspectiveCamera(36, width / height, 0.1, 120);
+    this.cameraController = new CubeCameraController(
+      this.camera,
+      this.renderer.domElement,
+      () => this.markDirty(),
+      callbacks?.onBasisChange,
+    );
 
-    // Studio lighting: crisp readability on every face without washing out Yellow vs White
-    this.ambientLight = new THREE.AmbientLight(0xffffff, 0.85);
+    this.ambientLight = new THREE.AmbientLight(0xffffff, 0.88);
     this.scene.add(this.ambientLight);
 
-    this.keyLight = new THREE.DirectionalLight(0xffffff, 1.35);
+    this.keyLight = new THREE.DirectionalLight(0xffffff, 1.32);
     this.keyLight.position.set(5, 9, 7);
     this.scene.add(this.keyLight);
 
@@ -158,7 +233,6 @@ export class CubeScene {
     this.rimLight.position.set(-4, 6, -8);
     this.scene.add(this.rimLight);
 
-    // Shared geometries & materials for minimal draw overhead
     this.bodyGeometry = createBevelledCubieGeometry(CUBIE_SIZE, 0.085);
     this.stickeredTileGeom = createTileGeometry(0.81, 0.11, 0.022);
     this.stickerlessTileGeom = createTileGeometry(0.92, 0.12, 0.042);
@@ -175,12 +249,12 @@ export class CubeScene {
     });
 
     this.faceMaterials = {
-      W: this.makeColorMaterial(WCA_COLORS.W, 0.24),
-      Y: this.makeColorMaterial(WCA_COLORS.Y, 0.26),
-      G: this.makeColorMaterial(WCA_COLORS.G, 0.28),
-      B: this.makeColorMaterial(WCA_COLORS.B, 0.28),
-      R: this.makeColorMaterial(WCA_COLORS.R, 0.26),
-      O: this.makeColorMaterial(WCA_COLORS.O, 0.26),
+      W: this.makeColorMaterial(DEFAULT_WCA_COLORS.W, 0.24),
+      Y: this.makeColorMaterial(DEFAULT_WCA_COLORS.Y, 0.26),
+      G: this.makeColorMaterial(DEFAULT_WCA_COLORS.G, 0.28),
+      B: this.makeColorMaterial(DEFAULT_WCA_COLORS.B, 0.28),
+      R: this.makeColorMaterial(DEFAULT_WCA_COLORS.R, 0.26),
+      O: this.makeColorMaterial(DEFAULT_WCA_COLORS.O, 0.26),
     };
 
     this.scene.add(this.cubeRoot);
@@ -198,12 +272,36 @@ export class CubeScene {
     this.resizeObserver.observe(this.container);
   }
 
-  private makeColorMaterial(hex: number, roughness: number): THREE.MeshStandardMaterial {
+  private makeColorMaterial(hex: string, roughness: number): THREE.MeshStandardMaterial {
     return new THREE.MeshStandardMaterial({
-      color: hex,
+      color: new THREE.Color(hex),
       roughness,
       metalness: 0.04,
     });
+  }
+
+  public getCamera(): THREE.PerspectiveCamera {
+    return this.camera;
+  }
+
+  public getDomElement(): HTMLCanvasElement {
+    return this.renderer.domElement;
+  }
+
+  public getPickableMeshes(): THREE.Mesh[] {
+    return this.pickableMeshes;
+  }
+
+  public getCurrentSpacing(): number {
+    return BASE_SPACING + this.explodeFactor * MAX_EXPLODE_EXTRA;
+  }
+
+  public isSmashed(): boolean {
+    return this.physicsPhase !== 'normal';
+  }
+
+  public getPhysicsPhase(): PhysicsPhase {
+    return this.physicsPhase;
   }
 
   public markDirty(): void {
@@ -216,8 +314,8 @@ export class CubeScene {
       this.keyLight.intensity = 1.2;
       this.fillLight.intensity = 0.65;
     } else {
-      this.ambientLight.intensity = 0.85;
-      this.keyLight.intensity = 1.35;
+      this.ambientLight.intensity = 0.88;
+      this.keyLight.intensity = 1.32;
       this.fillLight.intensity = 0.58;
     }
     this.markDirty();
@@ -233,49 +331,299 @@ export class CubeScene {
     return this.visualStyle;
   }
 
+  /** Sets Exploded View spread (0 = normal compact cube, 1 = fully spread apart, still turnable!) */
+  public setExplodeFactor(factor: number, currentState: CubeState): void {
+    this.explodeFactor = THREE.MathUtils.clamp(factor, 0, 1);
+    if (this.physicsPhase !== 'normal') return;
+    const spacing = this.getCurrentSpacing();
+    for (const cubie of currentState.cubies) {
+      const rec = this.cubieMeshes.get(cubie.id);
+      if (!rec) continue;
+      rec.group.position.set(cubie.x * spacing, cubie.y * spacing, cubie.z * spacing);
+    }
+    this.markDirty();
+  }
+
+  public getExplodeFactor(): number {
+    return this.explodeFactor;
+  }
+
+  /** Applies custom 6-face colors, picture-cube face images, and center logo. */
+  public async applyCustomAppearance(
+    appearance: CustomAppearance,
+    currentState: CubeState,
+  ): Promise<void> {
+    this.appearance = {
+      ...appearance,
+      faceColors: { ...appearance.faceColors },
+      faceImages: { ...appearance.faceImages },
+    };
+
+    // Update base 6 face colors immediately
+    for (const key of ['W', 'Y', 'G', 'B', 'R', 'O'] as const) {
+      this.faceMaterials[key].color.set(this.appearance.faceColors[key] || DEFAULT_WCA_COLORS[key]);
+    }
+
+    // Preload any custom face images & center logo
+    const loadImg = (src: string): Promise<HTMLImageElement | null> =>
+      new Promise((resolve) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = () => resolve(null);
+        img.src = src;
+      });
+
+    this.loadedFaceImages.clear();
+    const promises: Promise<void>[] = [];
+
+    for (const face of ['U', 'D', 'F', 'B', 'R', 'L'] as const) {
+      const src = this.appearance.faceImages[face];
+      if (src) {
+        promises.push(
+          loadImg(src).then((img) => {
+            if (img) this.loadedFaceImages.set(face, img);
+          }),
+        );
+      }
+    }
+
+    if (this.appearance.centerLogoDataUrl) {
+      promises.push(
+        loadImg(this.appearance.centerLogoDataUrl).then((img) => {
+          this.loadedCenterLogo = img;
+        }),
+      );
+    } else {
+      this.loadedCenterLogo = null;
+    }
+
+    await Promise.all(promises);
+    this.syncFromState(currentState);
+  }
+
+  /** Physics explosion: scatters all 26 cubies outward with gravity and floor bounce! */
+  public smash(): void {
+    if (this.physicsPhase === 'smashed') return;
+    this.physicsPhase = 'smashed';
+    this.smashBodies = [];
+
+    for (const rec of this.cubieMeshes.values()) {
+      const homePos = rec.group.position.clone();
+      const homeQuat = rec.group.quaternion.clone();
+
+      // Outward radial blast + upward pop + random chaos
+      const dir = homePos.lengthSq() > 0.01 ? homePos.clone().normalize() : new THREE.Vector3(0, 1, 0);
+      const speed = 5.5 + Math.random() * 6.5;
+      const vel = new THREE.Vector3(
+        dir.x * speed + (Math.random() - 0.5) * 4.5,
+        Math.abs(dir.y) * 5.2 + 3.5 + Math.random() * 5.0,
+        dir.z * speed + (Math.random() - 0.5) * 4.5,
+      );
+      const angVel = new THREE.Vector3(
+        (Math.random() - 0.5) * 14,
+        (Math.random() - 0.5) * 14,
+        (Math.random() - 0.5) * 14,
+      );
+
+      this.smashBodies.push({
+        id: rec.id,
+        homePos,
+        homeQuat,
+        startPos: homePos.clone(),
+        startQuat: homeQuat.clone(),
+        vel,
+        angVel,
+      });
+    }
+
+    this.cameraController.triggerShake(0.42, 420);
+    this.onSmashPhaseChange?.('smashed');
+    this.markDirty();
+  }
+
+  /** Magnetically pulls all scattered cubies smoothly back to their exact pre-smash pose! */
+  public reassemble(): void {
+    if (this.physicsPhase !== 'smashed') return;
+    this.physicsPhase = 'reassembling';
+    this.reassembleElapsedMs = 0;
+
+    for (const body of this.smashBodies) {
+      const rec = this.cubieMeshes.get(body.id);
+      if (!rec) continue;
+      body.startPos.copy(rec.group.position);
+      body.startQuat.copy(rec.group.quaternion);
+    }
+
+    this.onSmashPhaseChange?.('reassembling');
+    this.markDirty();
+  }
+
   public resize(width: number, height: number): void {
     this.renderer.setSize(width, height, false);
     this.cameraController.updateViewport(width, height);
     this.markDirty();
   }
 
-  /**
-   * Rebuilds/re-syncs every cubie mesh cleanly from exact integer CubeState.
-   * Guarantees zero floating-point drift and instant 1-frame Scramble / Reset.
-   */
+  private disposeCustomTileResources(): void {
+    for (const m of this.customTileMaterials) m.dispose();
+    for (const t of this.customTextures) t.dispose();
+    this.customTileMaterials = [];
+    this.customTextures = [];
+  }
+
+  private createCroppedFaceTexture(
+    img: HTMLImageElement,
+    col: number,
+    row: number,
+    bgHex: string,
+  ): THREE.CanvasTexture {
+    const size = 192;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = bgHex;
+    ctx.fillRect(0, 0, size, size);
+
+    // Center-crop image into square then extract (col, row) of 3x3 grid
+    const minDim = Math.min(img.naturalWidth || img.width, img.naturalHeight || img.height);
+    const sx0 = ((img.naturalWidth || img.width) - minDim) / 2;
+    const sy0 = ((img.naturalHeight || img.height) - minDim) / 2;
+    const tileSrc = minDim / 3;
+
+    ctx.drawImage(
+      img,
+      sx0 + col * tileSrc,
+      sy0 + row * tileSrc,
+      tileSrc,
+      tileSrc,
+      0,
+      0,
+      size,
+      size,
+    );
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    this.customTextures.push(tex);
+    return tex;
+  }
+
+  private createCenterLogoTexture(img: HTMLImageElement, bgHex: string): THREE.CanvasTexture {
+    const size = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = bgHex;
+    ctx.fillRect(0, 0, size, size);
+
+    const pad = 28;
+    const maxW = size - pad * 2;
+    const iw = img.naturalWidth || img.width || 1;
+    const ih = img.naturalHeight || img.height || 1;
+    const scale = Math.min(maxW / iw, maxW / ih);
+    const dw = iw * scale;
+    const dh = ih * scale;
+    ctx.drawImage(img, (size - dw) / 2, (size - dh) / 2, dw, dh);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    this.customTextures.push(tex);
+    return tex;
+  }
+
+  private resolveTileMaterial(
+    face: FaceKey,
+    color: FaceColor,
+    x: number,
+    y: number,
+    z: number,
+  ): THREE.MeshStandardMaterial {
+    // Check if user uploaded a 3x3 Picture Cube image for this color's home face
+    const colorToHomeFace: Record<FaceColor, FaceKey> = {
+      W: 'U',
+      Y: 'D',
+      G: 'F',
+      B: 'B',
+      R: 'R',
+      O: 'L',
+    };
+    const homeFace = colorToHomeFace[color];
+    const customFaceImg = this.loadedFaceImages.get(homeFace);
+
+    if (customFaceImg) {
+      // Slice based on cubie's current grid slot on that face
+      const { col, row } = getFaceGridTile(face, x, y, z);
+      const tex = this.createCroppedFaceTexture(
+        customFaceImg,
+        col,
+        row,
+        this.appearance.faceColors[color],
+      );
+      const mat = new THREE.MeshStandardMaterial({
+        map: tex,
+        roughness: 0.28,
+        metalness: 0.04,
+      });
+      this.customTileMaterials.push(mat);
+      return mat;
+    }
+
+    // Check center logo on White center cubie
+    const isCenter =
+      (Math.abs(x) + Math.abs(y) + Math.abs(z) === 1) && color === 'W';
+    if (isCenter && this.loadedCenterLogo) {
+      const tex = this.createCenterLogoTexture(
+        this.loadedCenterLogo,
+        this.appearance.faceColors.W,
+      );
+      const mat = new THREE.MeshStandardMaterial({
+        map: tex,
+        roughness: 0.24,
+        metalness: 0.04,
+      });
+      this.customTileMaterials.push(mat);
+      return mat;
+    }
+
+    return this.faceMaterials[color];
+  }
+
   public syncFromState(state: CubeState): void {
-    // Clear any active pivot first
+    this.physicsPhase = 'normal';
+    this.smashBodies = [];
     this.activeCubieIds = [];
     this.activeMoveId = null;
     this.pivotGroup.rotation.set(0, 0, 0);
 
-    // Clear existing meshes cleanly
     for (const rec of this.cubieMeshes.values()) {
       rec.group.parent?.remove(rec.group);
     }
     this.cubieMeshes.clear();
+    this.pickableMeshes = [];
+    this.disposeCustomTileResources();
 
     const isStickerless = this.visualStyle === 'stickerless';
     const tileGeom = isStickerless ? this.stickerlessTileGeom : this.stickeredTileGeom;
     const tileOffset = isStickerless ? CUBIE_SIZE * 0.485 : CUBIE_SIZE * 0.495;
     const bodyMat = isStickerless ? this.stickerlessBodyMaterial : this.bodyMaterial;
+    const spacing = this.getCurrentSpacing();
 
     for (const cubie of state.cubies) {
-      // Skip invisible inner core cubie (0,0,0) for fewer draw calls
       if (cubie.x === 0 && cubie.y === 0 && cubie.z === 0) continue;
 
       const group = new THREE.Group();
-      group.position.set(
-        cubie.x * CUBIE_SPACING,
-        cubie.y * CUBIE_SPACING,
-        cubie.z * CUBIE_SPACING,
-      );
+      group.position.set(cubie.x * spacing, cubie.y * spacing, cubie.z * spacing);
 
       const bodyMesh = new THREE.Mesh(this.bodyGeometry, bodyMat);
       if (isStickerless) {
         bodyMesh.scale.setScalar(0.94);
       }
       group.add(bodyMesh);
+      this.pickableMeshes.push(bodyMesh);
 
       const stickerMeshes: Partial<Record<FaceKey, THREE.Mesh>> = {};
       for (const face of ['U', 'D', 'F', 'B', 'R', 'L'] as const) {
@@ -283,7 +631,8 @@ export class CubeScene {
         if (!color) continue;
 
         const orient = FACE_ORIENTATIONS[face];
-        const tile = new THREE.Mesh(tileGeom, this.faceMaterials[color]);
+        const tileMat = this.resolveTileMaterial(face, color, cubie.x, cubie.y, cubie.z);
+        const tile = new THREE.Mesh(tileGeom, tileMat);
         tile.position.set(
           orient.pos[0] * tileOffset,
           orient.pos[1] * tileOffset,
@@ -291,18 +640,20 @@ export class CubeScene {
         );
         tile.rotation.set(orient.rot[0], orient.rot[1], orient.rot[2]);
         group.add(tile);
+        this.pickableMeshes.push(tile);
         stickerMeshes[face] = tile;
       }
 
       this.cubeRoot.add(group);
-      this.cubieMeshes.set(cubie.id, { group, bodyMesh, stickerMeshes });
+      this.cubieMeshes.set(cubie.id, { id: cubie.id, group, bodyMesh, stickerMeshes });
     }
 
+    this.onSmashPhaseChange?.('normal');
     this.markDirty();
   }
 
-  /** Attaches affected layer cubies to pivotGroup to begin animating a move. */
   public beginTurnAnimation(moveId: MoveId, state: CubeState): void {
+    if (this.physicsPhase !== 'normal') return;
     const spec = getMoveSpec(moveId);
     this.activeMoveId = moveId;
     this.activeCubieIds = [];
@@ -323,9 +674,8 @@ export class CubeScene {
     this.markDirty();
   }
 
-  /** Updates pivot rotation immediately for the current eased progress [0..1]. */
   public updateTurnAnimation(moveId: MoveId, easedProgress: number): void {
-    if (this.activeMoveId !== moveId) return;
+    if (this.activeMoveId !== moveId || this.physicsPhase !== 'normal') return;
     const spec = getMoveSpec(moveId);
     const angle = spec.dir * (Math.PI / 2) * easedProgress;
     this.pivotGroup.rotation.set(
@@ -336,10 +686,6 @@ export class CubeScene {
     this.markDirty();
   }
 
-  /**
-   * Completes the turn cleanly by snapping pivot to exact 90°, re-attaching cubies
-   * to cubeRoot, and snapping their coordinates & orthogonal rotation matrix.
-   */
   public finishTurnAnimation(moveId: MoveId): void {
     if (this.activeMoveId !== moveId) return;
     const spec = getMoveSpec(moveId);
@@ -351,19 +697,18 @@ export class CubeScene {
     );
     this.pivotGroup.updateMatrixWorld(true);
 
+    const spacing = this.getCurrentSpacing();
     for (const id of this.activeCubieIds) {
       const rec = this.cubieMeshes.get(id);
       if (!rec) continue;
       this.cubeRoot.attach(rec.group);
 
-      // Snap position to exact integer grid
       rec.group.position.set(
-        Math.round(rec.group.position.x / CUBIE_SPACING) * CUBIE_SPACING,
-        Math.round(rec.group.position.y / CUBIE_SPACING) * CUBIE_SPACING,
-        Math.round(rec.group.position.z / CUBIE_SPACING) * CUBIE_SPACING,
+        Math.round(rec.group.position.x / spacing) * spacing,
+        Math.round(rec.group.position.y / spacing) * spacing,
+        Math.round(rec.group.position.z / spacing) * spacing,
       );
 
-      // Snap rotation matrix elements to exact {-1, 0, 1} to prevent any floating-point drift
       rec.group.updateMatrix();
       const m = new THREE.Matrix4().makeRotationFromQuaternion(rec.group.quaternion);
       const e = m.elements;
@@ -379,15 +724,77 @@ export class CubeScene {
     this.markDirty();
   }
 
+  private tickPhysics(dtMs: number): boolean {
+    if (this.physicsPhase === 'normal') return false;
+    const dt = Math.min(0.035, dtMs / 1000);
+
+    if (this.physicsPhase === 'smashed') {
+      let anyMoving = false;
+      for (const body of this.smashBodies) {
+        const rec = this.cubieMeshes.get(body.id);
+        if (!rec) continue;
+
+        body.vel.y += SMASH_GRAVITY * dt;
+        rec.group.position.addScaledVector(body.vel, dt);
+
+        // Floor bounce with realistic plastic restitution & friction
+        if (rec.group.position.y < SMASH_FLOOR_Y) {
+          rec.group.position.y = SMASH_FLOOR_Y;
+          if (Math.abs(body.vel.y) > 0.6) {
+            body.vel.y = -body.vel.y * 0.46;
+            body.vel.x *= 0.82;
+            body.vel.z *= 0.82;
+            body.angVel.multiplyScalar(0.75);
+          } else {
+            body.vel.y = 0;
+            body.vel.x *= 0.72;
+            body.vel.z *= 0.72;
+            body.angVel.multiplyScalar(0.65);
+          }
+        }
+
+        // Spin cubies
+        rec.group.rotation.x += body.angVel.x * dt;
+        rec.group.rotation.y += body.angVel.y * dt;
+        rec.group.rotation.z += body.angVel.z * dt;
+
+        if (body.vel.lengthSq() > 0.008 || body.angVel.lengthSq() > 0.01) {
+          anyMoving = true;
+        }
+      }
+      return anyMoving;
+    }
+
+    // Reassembling phase: smooth cubic ease-out magnetic attraction
+    this.reassembleElapsedMs += dtMs;
+    const t = Math.min(1, this.reassembleElapsedMs / REASSEMBLE_DURATION_MS);
+    const inv = 1 - t;
+    const eased = 1 - inv * inv * inv;
+
+    for (const body of this.smashBodies) {
+      const rec = this.cubieMeshes.get(body.id);
+      if (!rec) continue;
+      rec.group.position.lerpVectors(body.startPos, body.homePos, eased);
+      rec.group.quaternion.slerpQuaternions(body.startQuat, body.homeQuat, eased);
+    }
+
+    if (t >= 1) {
+      this.physicsPhase = 'normal';
+      this.smashBodies = [];
+      this.onSmashPhaseChange?.('normal');
+    }
+    return true;
+  }
+
   public renderIfNeeded(dtMs: number): void {
     const camMoved = this.cameraController.tick(dtMs);
-    if (camMoved || this.dirty) {
+    const physMoved = this.tickPhysics(dtMs);
+    if (camMoved || physMoved || this.dirty) {
       this.renderer.render(this.scene, this.camera);
       this.dirty = false;
     }
   }
 
-  /** Force an immediate synchronous render on the same tick as user input when desired. */
   public renderNow(): void {
     this.renderer.render(this.scene, this.camera);
     this.dirty = false;
@@ -395,6 +802,7 @@ export class CubeScene {
 
   public dispose(): void {
     this.resizeObserver.disconnect();
+    this.disposeCustomTileResources();
     this.bodyGeometry.dispose();
     this.stickeredTileGeom.dispose();
     this.stickerlessTileGeom.dispose();

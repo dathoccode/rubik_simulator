@@ -1,0 +1,256 @@
+import * as THREE from 'three';
+import { findMoveBySpec } from '../core/moves';
+import type { Axis, LayerCoord, MoveId, TurnDir } from '../core/types';
+import type { CubeScene } from './cubeScene';
+
+const DRAG_THRESHOLD_PX = 18;
+const WHEEL_COOLDOWN_MS = 65;
+
+interface DragHitState {
+  pointerId: number;
+  startX: number;
+  startY: number;
+  cubieCoord: [LayerCoord, LayerCoord, LayerCoord];
+  worldNormal: THREE.Vector3;
+  worldPoint: THREE.Vector3;
+  triggered: boolean;
+}
+
+function snapToCardinal(v: THREE.Vector3): THREE.Vector3 {
+  const ax = Math.abs(v.x);
+  const ay = Math.abs(v.y);
+  const az = Math.abs(v.z);
+  if (ax >= ay && ax >= az) return new THREE.Vector3(Math.sign(v.x) || 1, 0, 0);
+  if (ay >= ax && ay >= az) return new THREE.Vector3(0, Math.sign(v.y) || 1, 0);
+  return new THREE.Vector3(0, 0, Math.sign(v.z) || 1);
+}
+
+function vectorToAxisSign(v: THREE.Vector3): { axis: Axis; sign: TurnDir } {
+  if (Math.abs(v.x) > 0.5) return { axis: 'x', sign: (v.x > 0 ? 1 : -1) as TurnDir };
+  if (Math.abs(v.y) > 0.5) return { axis: 'y', sign: (v.y > 0 ? 1 : -1) as TurnDir };
+  return { axis: 'z', sign: (v.z > 0 ? 1 : -1) as TurnDir };
+}
+
+/**
+ * Handles direct raycast interaction on the 3D Rubik's Cube:
+ * - Dragging on any cubie face turns that exact row/column (or middle slice).
+ * - Scrolling the mouse wheel while hovering a cubie face turns that face 90° (Shift + wheel = middle slice).
+ * - Dragging outside the cube (background) passes through to the camera orbit controller.
+ */
+export class CubePointerInteraction {
+  private scene: CubeScene;
+  private domElement: HTMLElement;
+  private onPhysicalMove: (moveId: MoveId) => void;
+  private raycaster = new THREE.Raycaster();
+  private ndc = new THREE.Vector2();
+
+  private dragState: DragHitState | null = null;
+  private lastWheelTime = 0;
+  private enabled = true;
+
+  constructor(
+    scene: CubeScene,
+    domElement: HTMLElement,
+    onPhysicalMove: (moveId: MoveId) => void,
+  ) {
+    this.scene = scene;
+    this.domElement = domElement;
+    this.onPhysicalMove = onPhysicalMove;
+    this.bindEvents();
+  }
+
+  public setEnabled(enabled: boolean): void {
+    this.enabled = enabled;
+  }
+
+  /** Returns true if screen coordinates (clientX, clientY) hit any cubie of the 3D cube. */
+  public hitTestCube(clientX: number, clientY: number): THREE.Intersection | null {
+    if (!this.enabled || this.scene.isSmashed()) return null;
+    const rect = this.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+
+    this.ndc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this.ndc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+
+    this.raycaster.setFromCamera(this.ndc, this.scene.getCamera());
+    const hits = this.raycaster.intersectObjects(this.scene.getPickableMeshes(), false);
+    return hits.length > 0 ? hits[0] : null;
+  }
+
+  private extractHitInfo(hit: THREE.Intersection): {
+    cubieCoord: [LayerCoord, LayerCoord, LayerCoord];
+    worldNormal: THREE.Vector3;
+    worldPoint: THREE.Vector3;
+  } | null {
+    if (!hit.face) return null;
+    const mesh = hit.object as THREE.Mesh;
+    const cubieGroup = mesh.parent;
+    if (!cubieGroup) return null;
+
+    // World position of cubie center -> exact integer layer coord {-1, 0, 1}
+    const spacing = this.scene.getCurrentSpacing();
+    const worldPos = new THREE.Vector3();
+    cubieGroup.getWorldPosition(worldPos);
+    const cx = Math.max(-1, Math.min(1, Math.round(worldPos.x / spacing))) as LayerCoord;
+    const cy = Math.max(-1, Math.min(1, Math.round(worldPos.y / spacing))) as LayerCoord;
+    const cz = Math.max(-1, Math.min(1, Math.round(worldPos.z / spacing))) as LayerCoord;
+
+    // Face normal transformed into world space & snapped to cardinal axis
+    const normalMatrix = new THREE.Matrix3().getNormalMatrix(mesh.matrixWorld);
+    const worldNormal = hit.face.normal.clone().applyMatrix3(normalMatrix).normalize();
+    const snappedNormal = snapToCardinal(worldNormal);
+
+    return {
+      cubieCoord: [cx, cy, cz],
+      worldNormal: snappedNormal,
+      worldPoint: hit.point.clone(),
+    };
+  }
+
+  private projectToScreen(worldPos: THREE.Vector3): THREE.Vector2 {
+    const projected = worldPos.clone().project(this.scene.getCamera());
+    const rect = this.domElement.getBoundingClientRect();
+    return new THREE.Vector2(
+      ((projected.x + 1) * 0.5) * rect.width,
+      ((-projected.y + 1) * 0.5) * rect.height,
+    );
+  }
+
+  private resolveDragMove(state: DragHitState, dx: number, dy: number): MoveId | null {
+    const dragVec = new THREE.Vector2(dx, dy).normalize();
+    const n = state.worldNormal;
+
+    // Build the two cardinal tangent directions perpendicular to face normal
+    const tangents: THREE.Vector3[] = [];
+    if (Math.abs(n.x) < 0.5) tangents.push(new THREE.Vector3(1, 0, 0));
+    if (Math.abs(n.y) < 0.5) tangents.push(new THREE.Vector3(0, 1, 0));
+    if (Math.abs(n.z) < 0.5) tangents.push(new THREE.Vector3(0, 0, 1));
+
+    const p0 = this.projectToScreen(state.worldPoint);
+    let bestTangent: THREE.Vector3 | null = null;
+    let bestScore = -Infinity;
+
+    for (const t of tangents) {
+      for (const sign of [1, -1] as const) {
+        const candidate = t.clone().multiplyScalar(sign);
+        const p1 = this.projectToScreen(state.worldPoint.clone().add(candidate));
+        const screenDir = p1.sub(p0);
+        if (screenDir.lengthSq() < 1e-4) continue;
+        screenDir.normalize();
+        const score = screenDir.dot(dragVec);
+        if (score > bestScore) {
+          bestScore = score;
+          bestTangent = candidate;
+        }
+      }
+    }
+
+    if (!bestTangent || bestScore < 0.35) return null;
+
+    // Right-hand rotation axis vector = faceNormal x dragTangent
+    const rotVec = new THREE.Vector3().crossVectors(n, bestTangent);
+    const { axis, sign: dir } = vectorToAxisSign(rotVec);
+    const layerCoord: LayerCoord =
+      axis === 'x'
+        ? state.cubieCoord[0]
+        : axis === 'y'
+          ? state.cubieCoord[1]
+          : state.cubieCoord[2];
+
+    return findMoveBySpec(axis, dir, [layerCoord]);
+  }
+
+  private bindEvents(): void {
+    const el = this.domElement;
+
+    el.addEventListener('pointerdown', (e) => {
+      if (!this.enabled || this.scene.isSmashed()) return;
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+
+      const hit = this.hitTestCube(e.clientX, e.clientY);
+      if (!hit) return;
+
+      const info = this.extractHitInfo(hit);
+      if (!info) return;
+
+      this.dragState = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        cubieCoord: info.cubieCoord,
+        worldNormal: info.worldNormal,
+        worldPoint: info.worldPoint,
+        triggered: false,
+      };
+
+      try {
+        el.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore synthetic event errors
+      }
+    });
+
+    el.addEventListener('pointermove', (e) => {
+      // Hover cursor hint: pointer over cube, grab over background
+      if (!this.dragState && e.pointerType === 'mouse') {
+        const hovering = this.hitTestCube(e.clientX, e.clientY) !== null;
+        el.style.cursor = hovering ? 'pointer' : 'grab';
+        return;
+      }
+
+      if (!this.dragState || e.pointerId !== this.dragState.pointerId || this.dragState.triggered) {
+        return;
+      }
+
+      const dx = e.clientX - this.dragState.startX;
+      const dy = e.clientY - this.dragState.startY;
+      if (Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
+
+      const moveId = this.resolveDragMove(this.dragState, dx, dy);
+      this.dragState.triggered = true;
+      if (moveId) {
+        this.onPhysicalMove(moveId);
+      }
+    });
+
+    const endDrag = (e: PointerEvent) => {
+      if (this.dragState && e.pointerId === this.dragState.pointerId) {
+        this.dragState = null;
+      }
+    };
+    el.addEventListener('pointerup', endDrag);
+    el.addEventListener('pointercancel', endDrag);
+
+    // Mouse wheel while hovering over any cube face turns that face 90°!
+    el.addEventListener(
+      'wheel',
+      (e) => {
+        if (!this.enabled || this.scene.isSmashed()) return;
+        const hit = this.hitTestCube(e.clientX, e.clientY);
+        if (!hit) return;
+
+        e.preventDefault();
+        const now = performance.now();
+        if (now - this.lastWheelTime < WHEEL_COOLDOWN_MS) return;
+
+        const info = this.extractHitInfo(hit);
+        if (!info) return;
+
+        const { axis, sign: normalSign } = vectorToAxisSign(info.worldNormal);
+        // Wheel up (deltaY < 0) = CW looking directly at the hovered face (-normalSign)
+        // Wheel down (deltaY > 0) = CCW (+normalSign)
+        const wheelUp = e.deltaY < 0;
+        const cwDir = (normalSign === 1 ? -1 : 1) as TurnDir;
+        const dir: TurnDir = wheelUp ? cwDir : ((cwDir === 1 ? -1 : 1) as TurnDir);
+        const layer: LayerCoord = e.shiftKey ? 0 : (normalSign as LayerCoord);
+
+        const moveId = findMoveBySpec(axis, dir, [layer]);
+        if (moveId) {
+          this.lastWheelTime = now;
+          this.onPhysicalMove(moveId);
+        }
+      },
+      { passive: false },
+    );
+  }
+}

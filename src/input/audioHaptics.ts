@@ -27,7 +27,9 @@ export class AudioHaptics {
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
     if (!this.ctx) {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return null;
       this.ctx = new AudioCtx();
     }
@@ -35,11 +37,10 @@ export class AudioHaptics {
       void this.ctx.resume();
     }
     if (!this.noiseBuffer && this.ctx) {
-      const len = Math.floor(this.ctx.sampleRate * 0.032);
+      const len = Math.floor(this.ctx.sampleRate * 0.035);
       const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
       const data = buf.getChannelData(0);
       for (let i = 0; i < len; i++) {
-        // Exponentially decaying crisp transient noise
         const env = Math.pow(1 - i / len, 2.4);
         data[i] = (Math.random() * 2 - 1) * env;
       }
@@ -48,7 +49,7 @@ export class AudioHaptics {
     return this.ctx;
   }
 
-  /** Crisp magnetic speedcube plastic click (~25ms, subtle pitch variation for realism) */
+  /** Crisp magnetic speedcube plastic click (~25ms, subtle pitch variation) */
   public playTurnClick(isRotation = false): void {
     if (this.hapticsEnabled && typeof navigator !== 'undefined' && 'vibrate' in navigator) {
       try {
@@ -64,7 +65,6 @@ export class AudioHaptics {
 
     const now = ctx.currentTime;
 
-    // 1. Crisp filtered click transient (magnetic snap feel)
     const noise = ctx.createBufferSource();
     noise.buffer = this.noiseBuffer;
 
@@ -83,7 +83,6 @@ export class AudioHaptics {
     noiseGain.connect(ctx.destination);
     noise.start(now);
 
-    // 2. Subtle warm plastic body thud
     const osc = ctx.createOscillator();
     osc.type = 'triangle';
     const startPitch = isRotation ? 150 : 230 + (Math.random() - 0.5) * 35;
@@ -98,6 +97,81 @@ export class AudioHaptics {
     oscGain.connect(ctx.destination);
     osc.start(now);
     osc.stop(now + 0.03);
+  }
+
+  /** Punchy plastic explosion + cascading scattered cubie clatter for "Đập Rubik" */
+  public playSmashSound(): void {
+    if (this.hapticsEnabled && typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+      try {
+        navigator.vibrate([40, 25, 20, 20, 14]);
+      } catch {
+        // ignore
+      }
+    }
+
+    if (!this.soundEnabled) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.noiseBuffer) return;
+
+    const now = ctx.currentTime;
+
+    // 1. Deep impact thud
+    const boom = ctx.createOscillator();
+    boom.type = 'sawtooth';
+    boom.frequency.setValueAtTime(160, now);
+    boom.frequency.exponentialRampToValueAtTime(36, now + 0.19);
+    const boomGain = ctx.createGain();
+    boomGain.gain.setValueAtTime(0.28, now);
+    boomGain.gain.exponentialRampToValueAtTime(0.001, now + 0.21);
+    boom.connect(boomGain);
+    boomGain.connect(ctx.destination);
+    boom.start(now);
+    boom.stop(now + 0.22);
+
+    // 2. Cascading plastic cubies hitting floor
+    for (let i = 0; i < 8; i++) {
+      const t = now + 0.03 + i * 0.055 + Math.random() * 0.04;
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1400 + Math.random() * 1900, t);
+      bp.Q.setValueAtTime(2.5, t);
+
+      const g = ctx.createGain();
+      const vol = 0.16 * (1 - i * 0.09);
+      g.gain.setValueAtTime(Math.max(0.03, vol), t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.035);
+
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(ctx.destination);
+      src.start(t);
+    }
+  }
+
+  /** Magnetic rising snap chord when reassembling cubies */
+  public playReassembleSound(): void {
+    if (!this.soundEnabled) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(190, now);
+    osc.frequency.exponentialRampToValueAtTime(640, now + 0.36);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.11, now + 0.12);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.44);
   }
 
   /** Clean celebratory chord when cube is solved */
@@ -115,7 +189,7 @@ export class AudioHaptics {
     if (!ctx) return;
 
     const now = ctx.currentTime;
-    const notes = [523.25, 659.25, 783.99, 1046.5]; // C5 E5 G5 C6
+    const notes = [523.25, 659.25, 783.99, 1046.5];
     notes.forEach((freq, idx) => {
       const osc = ctx.createOscillator();
       osc.type = 'sine';

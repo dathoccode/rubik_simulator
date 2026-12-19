@@ -1,25 +1,36 @@
-import type { KeyPresetId, MoveId } from '../core/types';
+import { ACTION_IDS, ALL_MOVE_IDS, DOUBLE_MOVES } from '../core/moves';
+import type { ActionId, BindableId, DoubleMoveId, KeyPresetId, MoveId } from '../core/types';
 
 export interface KeyCombo {
   code: string;
   shift?: boolean;
   alt?: boolean;
+  ctrl?: boolean;
 }
 
-export type KeyBindingMap = Record<MoveId, KeyCombo[]>;
+export type KeyBindingMap = Record<BindableId, KeyCombo[]>;
 
-const STORAGE_KEY_OVERRIDES = 'cubezero.keyoverrides.v1';
+const STORAGE_KEY_OVERRIDES = 'cubezero.keyoverrides.v2';
+
+export const ALL_BINDABLE_IDS: readonly BindableId[] = [
+  ...ALL_MOVE_IDS,
+  ...DOUBLE_MOVES,
+  ...ACTION_IDS,
+];
 
 export function serializeCombo(combo: KeyCombo): string {
   const parts: string[] = [];
+  if (combo.ctrl) parts.push('Ctrl');
   if (combo.alt) parts.push('Alt');
   if (combo.shift) parts.push('Shift');
   parts.push(combo.code);
   return parts.join('+');
 }
 
-export function formatComboLabel(combo: KeyCombo): string {
+export function formatComboLabel(combo: KeyCombo | null | undefined): string {
+  if (!combo) return '—';
   const parts: string[] = [];
+  if (combo.ctrl) parts.push('Ctrl');
   if (combo.alt) parts.push('Alt');
   if (combo.shift) parts.push('Shift');
 
@@ -27,6 +38,8 @@ export function formatComboLabel(combo: KeyCombo): string {
   let keyLabel = code;
   if (code.startsWith('Key')) keyLabel = code.slice(3);
   else if (code.startsWith('Digit')) keyLabel = code.slice(5);
+  else if (code === 'Space') keyLabel = 'Space';
+  else if (code === 'Backspace') keyLabel = 'Bksp';
   else if (code === 'Semicolon') keyLabel = ';';
   else if (code === 'Comma') keyLabel = ',';
   else if (code === 'Period') keyLabel = '.';
@@ -42,7 +55,31 @@ export function formatComboLabel(combo: KeyCombo): string {
   return parts.join('+');
 }
 
-const k = (code: string, shift = false, alt = false): KeyCombo => ({ code, shift, alt });
+const k = (code: string, shift = false, alt = false, ctrl = false): KeyCombo => ({
+  code,
+  shift,
+  alt,
+  ctrl,
+});
+
+const DEFAULT_ACTIONS: Record<ActionId, KeyCombo[]> = {
+  'act:scramble': [k('Space')],
+  'act:reset': [k('KeyR', false, false, true)],
+  'act:undo': [k('KeyZ', false, false, true), k('Backspace')],
+  'act:redo': [k('KeyY', false, false, true), k('KeyZ', true, false, true)],
+  'act:smash': [k('KeyK', true, true)],
+  'act:resetCamera': [k('KeyC', false, true)],
+};
+
+const DEFAULT_DOUBLES: Record<DoubleMoveId, KeyCombo[]> = {
+  R2: [],
+  L2: [],
+  U2: [],
+  D2: [],
+  F2: [],
+  B2: [],
+  M2: [],
+};
 
 /**
  * Preset 1: Notation (Default — intuitive & matches Rubik tutorials directly)
@@ -88,11 +125,13 @@ export const NOTATION_PRESET: KeyBindingMap = {
   "y'": [k('KeyY', true), k('ArrowRight')],
   z: [k('KeyZ'), k('ArrowRight', true)],
   "z'": [k('KeyZ', true), k('ArrowLeft', true)],
+
+  ...DEFAULT_DOUBLES,
+  ...DEFAULT_ACTIONS,
 };
 
 /**
  * Preset 2: csTimer / CubeSim two-hand speedcubing layout
- * Dedicated single-keypress CW & CCW keys under both hands for maximum TPS.
  */
 export const CSTIMER_PRESET: KeyBindingMap = {
   R: [k('KeyI')],
@@ -134,18 +173,22 @@ export const CSTIMER_PRESET: KeyBindingMap = {
   "y'": [k('KeyA'), k('ArrowRight')],
   z: [k('KeyP')],
   "z'": [k('KeyQ')],
+
+  ...DEFAULT_DOUBLES,
+  ...DEFAULT_ACTIONS,
 };
 
 export function getPresetMap(preset: KeyPresetId): KeyBindingMap {
-  return preset === 'cstimer' ? CSTIMER_PRESET : NOTATION_PRESET;
+  if (preset === 'cstimer') return CSTIMER_PRESET;
+  return NOTATION_PRESET;
 }
 
-type StoredOverrides = Partial<Record<KeyPresetId, Partial<Record<MoveId, KeyCombo>>>>;
+export type StoredOverrides = Partial<Record<KeyPresetId, Partial<Record<BindableId, KeyCombo | null>>>>;
 
 export class KeymapStore {
   private preset: KeyPresetId;
   private overrides: StoredOverrides;
-  private lookup = new Map<string, MoveId>();
+  private lookup = new Map<string, BindableId>();
 
   constructor(initialPreset: KeyPresetId = 'notation') {
     this.preset = initialPreset;
@@ -162,33 +205,39 @@ export class KeymapStore {
     this.rebuildLookup();
   }
 
-  public getPrimaryCombo(moveId: MoveId): KeyCombo {
-    const custom = this.overrides[this.preset]?.[moveId];
-    if (custom) return custom;
-    return getPresetMap(this.preset)[moveId][0];
+  public getPrimaryCombo(id: BindableId): KeyCombo | null {
+    const presetOverrides = this.overrides[this.preset];
+    if (presetOverrides && id in presetOverrides) {
+      return presetOverrides[id] ?? null;
+    }
+    return getPresetMap(this.preset)[id]?.[0] ?? null;
   }
 
-  public getAllCombos(moveId: MoveId): KeyCombo[] {
-    const custom = this.overrides[this.preset]?.[moveId];
-    if (custom) return [custom];
-    return getPresetMap(this.preset)[moveId];
+  public findConflict(combo: KeyCombo, ignoreId?: BindableId): BindableId | null {
+    const existing = this.lookup.get(serializeCombo(combo)) ?? null;
+    if (existing && existing !== ignoreId) return existing;
+    return null;
   }
 
-  public setCustomBinding(moveId: MoveId, combo: KeyCombo): void {
+  public setCustomBinding(id: BindableId, combo: KeyCombo | null): BindableId | null {
     if (!this.overrides[this.preset]) {
       this.overrides[this.preset] = {};
     }
-    // Remove conflict if another move used the exact same custom combo
-    const targetSig = serializeCombo(combo);
     const presetOverrides = this.overrides[this.preset]!;
-    for (const [m, c] of Object.entries(presetOverrides)) {
-      if (c && serializeCombo(c) === targetSig) {
-        delete presetOverrides[m as MoveId];
+    let replacedId: BindableId | null = null;
+
+    if (combo) {
+      const conflict = this.findConflict(combo, id);
+      if (conflict) {
+        presetOverrides[conflict] = null;
+        replacedId = conflict;
       }
     }
-    presetOverrides[moveId] = combo;
+
+    presetOverrides[id] = combo;
     this.saveOverrides();
     this.rebuildLookup();
+    return replacedId;
   }
 
   public resetPresetBindings(): void {
@@ -197,8 +246,27 @@ export class KeymapStore {
     this.rebuildLookup();
   }
 
-  public resolve(code: string, shift: boolean, alt: boolean): MoveId | null {
-    return this.lookup.get(serializeCombo({ code, shift, alt })) ?? null;
+  public exportOverrides(): StoredOverrides {
+    return JSON.parse(JSON.stringify(this.overrides));
+  }
+
+  public importOverrides(data: StoredOverrides): void {
+    if (!data || typeof data !== 'object') return;
+    this.overrides = data;
+    this.saveOverrides();
+    this.rebuildLookup();
+  }
+
+  public resolve(code: string, shift: boolean, alt: boolean, ctrl: boolean): BindableId | null {
+    return this.lookup.get(serializeCombo({ code, shift, alt, ctrl })) ?? null;
+  }
+
+  public isMoveId(id: BindableId): id is MoveId {
+    return (ALL_MOVE_IDS as readonly string[]).includes(id);
+  }
+
+  public isDoubleMoveId(id: BindableId): id is DoubleMoveId {
+    return (DOUBLE_MOVES as readonly string[]).includes(id);
   }
 
   private rebuildLookup(): void {
@@ -206,17 +274,15 @@ export class KeymapStore {
     const baseMap = getPresetMap(this.preset);
     const customMap = this.overrides[this.preset] ?? {};
 
-    // First register defaults (for moves without custom override)
-    for (const [moveId, combos] of Object.entries(baseMap) as [MoveId, KeyCombo[]][]) {
-      if (customMap[moveId]) continue;
-      for (const combo of combos) {
-        this.lookup.set(serializeCombo(combo), moveId);
+    for (const id of ALL_BINDABLE_IDS) {
+      if (id in customMap) continue;
+      for (const combo of baseMap[id] ?? []) {
+        this.lookup.set(serializeCombo(combo), id);
       }
     }
-    // Then apply custom overrides with highest priority
-    for (const [moveId, combo] of Object.entries(customMap) as [MoveId, KeyCombo | undefined][]) {
+    for (const [id, combo] of Object.entries(customMap) as [BindableId, KeyCombo | null | undefined][]) {
       if (!combo) continue;
-      this.lookup.set(serializeCombo(combo), moveId);
+      this.lookup.set(serializeCombo(combo), id);
     }
   }
 
@@ -235,7 +301,7 @@ export class KeymapStore {
     try {
       localStorage.setItem(STORAGE_KEY_OVERRIDES, JSON.stringify(this.overrides));
     } catch {
-      // ignore storage errors
+      // ignore storage quota errors
     }
   }
 }

@@ -1,4 +1,16 @@
-import type { Axis, BaseMove, LayerCoord, MoveCategory, MoveId, MoveSpec, TurnDir } from './types';
+import type {
+  ActionId,
+  Axis,
+  BaseMove,
+  DoubleMoveId,
+  IntVec3,
+  LayerCoord,
+  MoveCategory,
+  MoveId,
+  MoveSpec,
+  TurnDir,
+  ViewBasis,
+} from './types';
 
 interface BaseDef {
   axis: Axis;
@@ -49,7 +61,30 @@ export const BASE_MOVES: readonly BaseMove[] = [
   'x', 'y', 'z',
 ];
 
+export const DOUBLE_MOVES: readonly DoubleMoveId[] = ['R2', 'L2', 'U2', 'D2', 'F2', 'B2', 'M2'];
+
+export const ACTION_IDS: readonly ActionId[] = [
+  'act:scramble',
+  'act:reset',
+  'act:undo',
+  'act:redo',
+  'act:smash',
+  'act:resetCamera',
+];
+
+export const IDENTITY_BASIS: ViewBasis = {
+  R: [1, 0, 0],
+  U: [0, 1, 0],
+  F: [0, 0, 1],
+};
+
 const moveMap = {} as Record<MoveId, MoveSpec>;
+const moveBySpecKey = new Map<string, MoveId>();
+
+function makeSpecKey(axis: Axis, dir: TurnDir, layers: readonly LayerCoord[]): string {
+  const sorted = [...layers].sort((a, b) => a - b);
+  return `${axis}:${dir}:${sorted.join(',')}`;
+}
 
 for (const base of BASE_MOVES) {
   const def = BASE_MOVE_DEFS[base];
@@ -67,18 +102,21 @@ for (const base of BASE_MOVES) {
     category: def.category,
     countsAsTurn: def.countsAsTurn,
   };
+  moveBySpecKey.set(makeSpecKey(def.axis, def.dir, def.layers), cwId);
 
+  const ccwDir = (def.dir === 1 ? -1 : 1) as TurnDir;
   moveMap[ccwId] = {
     id: ccwId,
     base,
     prime: true,
     inverse: cwId,
     axis: def.axis,
-    dir: (def.dir === 1 ? -1 : 1) as TurnDir,
+    dir: ccwDir,
     layers: def.layers,
     category: def.category,
     countsAsTurn: def.countsAsTurn,
   };
+  moveBySpecKey.set(makeSpecKey(def.axis, ccwDir, def.layers), ccwId);
 }
 
 export const MOVES: Readonly<Record<MoveId, MoveSpec>> = moveMap;
@@ -93,6 +131,42 @@ export function getInverseMove(id: MoveId): MoveId {
   return MOVES[id].inverse;
 }
 
+export function findMoveBySpec(
+  axis: Axis,
+  dir: TurnDir,
+  layers: readonly LayerCoord[],
+): MoveId | null {
+  return moveBySpecKey.get(makeSpecKey(axis, dir, layers)) ?? null;
+}
+
+export function resolveDoubleMove(id: DoubleMoveId): [MoveId, MoveId] {
+  const base = id[0] as MoveId;
+  return [base, base];
+}
+
+function vecToAxisSign(v: IntVec3): { axis: Axis; sign: TurnDir } {
+  if (v[0] !== 0) return { axis: 'x', sign: (v[0] > 0 ? 1 : -1) as TurnDir };
+  if (v[1] !== 0) return { axis: 'y', sign: (v[1] > 0 ? 1 : -1) as TurnDir };
+  return { axis: 'z', sign: (v[2] > 0 ? 1 : -1) as TurnDir };
+}
+
+/**
+ * Maps a logical view-relative move (R, U, F, M, r, x...) into the exact physical world MoveId
+ * given the camera's snapped orthonormal basis { R, U, F } in SO(3).
+ */
+export function mapViewRelativeMove(moveId: MoveId, basis: ViewBasis): MoveId {
+  const spec = MOVES[moveId];
+  const worldVec = spec.axis === 'x' ? basis.R : spec.axis === 'y' ? basis.U : basis.F;
+  const { axis: worldAxis, sign: axisSign } = vecToAxisSign(worldVec);
+  const worldDir = (spec.dir * axisSign) as TurnDir;
+  const worldLayers = spec.layers.map((c) => {
+    const mapped = c * axisSign;
+    return (mapped === 0 ? 0 : mapped) as LayerCoord;
+  });
+
+  return findMoveBySpec(worldAxis, worldDir, worldLayers) ?? moveId;
+}
+
 /**
  * Parse a standard WCA / speedcubing notation string (e.g. "R U R' U' R2 Fw'")
  * into elementary quarter-turn MoveIds.
@@ -100,12 +174,12 @@ export function getInverseMove(id: MoveId): MoveId {
 export function parseNotation(notation: string): MoveId[] {
   const tokens = notation
     .trim()
-    .split(/\s+/)
+    .split(/[\s,]+/)
     .filter(Boolean);
 
   const result: MoveId[] = [];
   for (const raw of tokens) {
-    let token = raw.replace(/’/g, "'");
+    let token = raw.replace(/[’`]/g, "'");
     let count = 1;
     let prime = false;
 
@@ -138,4 +212,30 @@ export function parseNotation(notation: string): MoveId[] {
     }
   }
   return result;
+}
+
+export interface NotationValidationResult {
+  ok: boolean;
+  moves: MoveId[];
+  normalized: string;
+  error?: string;
+}
+
+export function validateNotation(input: string): NotationValidationResult {
+  const cleaned = input.trim();
+  if (!cleaned) {
+    return { ok: false, moves: [], normalized: '', error: 'Empty notation' };
+  }
+  try {
+    const moves = parseNotation(cleaned);
+    const normalized = cleaned.replace(/[’`]/g, "'").split(/[\s,]+/).filter(Boolean).join(' ');
+    return { ok: true, moves, normalized };
+  } catch (err) {
+    return {
+      ok: false,
+      moves: [],
+      normalized: '',
+      error: err instanceof Error ? err.message : 'Invalid notation',
+    };
+  }
 }

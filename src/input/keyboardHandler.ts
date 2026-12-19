@@ -1,12 +1,10 @@
-import type { MoveId } from '../core/types';
+import { resolveDoubleMove } from '../core/moves';
+import type { ActionId, MoveId } from '../core/types';
 import { type KeyCombo, KeymapStore } from './keymaps';
 
 export interface KeyboardActions {
   onMove: (moveId: MoveId) => void;
-  onUndo: () => void;
-  onRedo: () => void;
-  onScramble: () => void;
-  onReset: () => void;
+  onAction: (action: ActionId) => void;
   isModalOpen: () => boolean;
 }
 
@@ -69,6 +67,7 @@ export class KeyboardHandler {
         code: e.code,
         shift: e.shiftKey,
         alt: e.altKey,
+        ctrl: e.ctrlKey || e.metaKey,
       });
       return;
     }
@@ -87,46 +86,25 @@ export class KeyboardHandler {
 
     if (this.actions.isModalOpen()) return;
     if (e.repeat) {
-      // Prevent OS key-repeat flooding while still blocking browser scroll/menu defaults
       if (e.code.startsWith('Arrow') || e.code === 'Space' || e.altKey) {
         e.preventDefault();
       }
       return;
     }
 
-    // 2. Global shortcuts (Ctrl/Cmd + Z / Y, Space = Scramble)
-    const mod = e.ctrlKey || e.metaKey;
-    if (mod) {
-      if (e.code === 'KeyZ' && !e.shiftKey) {
-        e.preventDefault();
-        this.actions.onUndo();
-        return;
-      }
-      if (e.code === 'KeyY' || (e.code === 'KeyZ' && e.shiftKey)) {
-        e.preventDefault();
-        this.actions.onRedo();
-        return;
-      }
-      return;
-    }
+    const ctrl = e.ctrlKey || e.metaKey;
+    const boundId = this.keymap.resolve(e.code, e.shiftKey, e.altKey, ctrl);
+    if (!boundId) return;
 
-    if (e.code === 'Space' && !e.shiftKey && !e.altKey) {
-      e.preventDefault();
-      this.actions.onScramble();
-      return;
-    }
-
-    if (e.code === 'Backspace' && !e.shiftKey && !e.altKey) {
-      e.preventDefault();
-      this.actions.onUndo();
-      return;
-    }
-
-    // 3. Resolve Rubik move using layout-independent KeyboardEvent.code (IME-safe!)
-    const moveId = this.keymap.resolve(e.code, e.shiftKey, e.altKey);
-    if (moveId) {
-      e.preventDefault();
-      this.actions.onMove(moveId);
+    e.preventDefault();
+    if (this.keymap.isMoveId(boundId)) {
+      this.actions.onMove(boundId);
+    } else if (this.keymap.isDoubleMoveId(boundId)) {
+      const [m1, m2] = resolveDoubleMove(boundId);
+      this.actions.onMove(m1);
+      this.actions.onMove(m2);
+    } else {
+      this.actions.onAction(boundId as ActionId);
     }
   }
 
