@@ -82,7 +82,7 @@ export class CubePointerInteraction {
   }
 
   /** Raycasts scattered cubies during Smash mode for manual hand reassembly. */
-  public hitTestScatteredCubie(clientX: number, clientY: number): number | null {
+  public hitTestScatteredHit(clientX: number, clientY: number): THREE.Intersection | null {
     if (this.scene.getPhysicsPhase() !== 'smashed') return null;
     const rect = this.domElement.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
@@ -92,8 +92,13 @@ export class CubePointerInteraction {
 
     this.raycaster.setFromCamera(this.ndc, this.scene.getCamera());
     const hits = this.raycaster.intersectObjects(this.scene.getScatteredPickableMeshes(), false);
-    if (hits.length === 0) return null;
-    const id = hits[0].object.userData.cubieId;
+    return hits.length > 0 ? hits[0] : null;
+  }
+
+  public hitTestScatteredCubie(clientX: number, clientY: number): number | null {
+    const hit = this.hitTestScatteredHit(clientX, clientY);
+    if (!hit) return null;
+    const id = hit.object.userData.cubieId;
     return typeof id === 'number' ? id : null;
   }
 
@@ -234,13 +239,22 @@ export class CubePointerInteraction {
         return;
       }
 
-      // Hover cursor hint: pointer over cube or scattered cubies, grab over background
+      // Hover cursor & 3D cell highlight on mouseover
       if (!this.dragState && e.pointerType === 'mouse') {
-        const hovering =
-          this.scene.getPhysicsPhase() === 'smashed'
-            ? this.hitTestScatteredCubie(e.clientX, e.clientY) !== null
-            : this.hitTestCube(e.clientX, e.clientY) !== null;
-        el.style.cursor = hovering ? 'pointer' : 'grab';
+        if (this.scene.getPhysicsPhase() === 'smashed') {
+          const hit = this.hitTestScatteredHit(e.clientX, e.clientY);
+          el.style.cursor = hit ? 'pointer' : 'grab';
+          this.scene.setHoveredHit(hit ? (hit.object as THREE.Mesh) : null);
+        } else {
+          const hit = this.hitTestCube(e.clientX, e.clientY);
+          el.style.cursor = hit ? 'pointer' : 'grab';
+          if (hit) {
+            const info = this.extractHitInfo(hit);
+            this.scene.setHoveredHit(hit.object as THREE.Mesh, info?.worldNormal);
+          } else {
+            this.scene.clearHoveredHit();
+          }
+        }
         return;
       }
 
@@ -254,9 +268,14 @@ export class CubePointerInteraction {
 
       const moveId = this.resolveDragMove(this.dragState, dx, dy);
       this.dragState.triggered = true;
+      this.scene.clearHoveredHit();
       if (moveId) {
         this.onPhysicalMove(moveId);
       }
+    });
+
+    el.addEventListener('pointerleave', () => {
+      this.scene.clearHoveredHit();
     });
 
     const endDrag = (e: PointerEvent) => {

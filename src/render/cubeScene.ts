@@ -111,6 +111,43 @@ function createTileGeometry(size: number, radius: number, thickness: number): TH
   return geom;
 }
 
+/** Creates a crisp rounded hollow frame + subtle inner sheen for hovering a sticker cell */
+function createHoverHighlightGroup(): THREE.Group {
+  const group = new THREE.Group();
+  group.renderOrder = 10;
+
+  // Outer hollow frame (normalized to 1.0 x 1.0, scaled per style)
+  const outer = createRoundedSquareShape(1.04, 0.14);
+  const inner = createRoundedSquareShape(0.86, 0.09);
+  outer.holes.push(inner);
+  const frameGeom = new THREE.ShapeGeometry(outer, 5);
+  const frameMat = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.95,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const frameMesh = new THREE.Mesh(frameGeom, frameMat);
+  frameMesh.position.z = 0.002;
+  group.add(frameMesh);
+
+  // Subtle bright inner glow wash
+  const fillGeom = new THREE.ShapeGeometry(createRoundedSquareShape(0.88, 0.1), 5);
+  const fillMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0.24,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const fillMesh = new THREE.Mesh(fillGeom, fillMat);
+  group.add(fillMesh);
+
+  group.visible = false;
+  return group;
+}
+
 const FACE_ORIENTATIONS: Record<
   FaceKey,
   { pos: [number, number, number]; rot: [number, number, number] }
@@ -162,6 +199,8 @@ export class CubeScene {
   private faceMaterials: Record<FaceColor, THREE.MeshStandardMaterial>;
   private customTileMaterials: THREE.MeshStandardMaterial[] = [];
   private customTextures: THREE.Texture[] = [];
+  private hoverHighlightGroup: THREE.Group;
+  private hoveredTileMesh: THREE.Mesh | null = null;
 
   private appearance: CustomAppearance = {
     bgPreset: 'default',
@@ -263,6 +302,7 @@ export class CubeScene {
 
     this.scene.add(this.cubeRoot);
     this.cubeRoot.add(this.pivotGroup);
+    this.hoverHighlightGroup = createHoverHighlightGroup();
 
     this.syncFromState(initialState);
 
@@ -294,6 +334,68 @@ export class CubeScene {
 
   public getPickableMeshes(): THREE.Mesh[] {
     return this.pickableMeshes;
+  }
+
+  /** Highlights the exact hovered sticker cell (or closest face of a hovered cubie) cleanly without mutating shared materials. */
+  public setHoveredHit(hitMesh: THREE.Mesh | null, worldNormal?: THREE.Vector3): void {
+    let targetTile: THREE.Mesh | null = null;
+
+    if (hitMesh) {
+      if (hitMesh.userData.isSticker) {
+        targetTile = hitMesh;
+      } else {
+        const cubieId = hitMesh.userData.cubieId as number | undefined;
+        const rec = cubieId !== undefined ? this.cubieMeshes.get(cubieId) : undefined;
+        if (rec) {
+          if (worldNormal) {
+            // Find the cubie's sticker whose local outward normal aligns best with worldNormal
+            const invQuat = new THREE.Quaternion();
+            rec.group.getWorldQuaternion(invQuat).invert();
+            const localN = worldNormal.clone().applyQuaternion(invQuat);
+            let bestFace: FaceKey | null = null;
+            let bestDot = 0.4;
+            for (const [fk, tile] of Object.entries(rec.stickerMeshes) as [FaceKey, THREE.Mesh | undefined][]) {
+              if (!tile) continue;
+              const o = FACE_ORIENTATIONS[fk].pos;
+              const d = localN.x * o[0] + localN.y * o[1] + localN.z * o[2];
+              if (d > bestDot) {
+                bestDot = d;
+                bestFace = fk;
+              }
+            }
+            if (bestFace) targetTile = rec.stickerMeshes[bestFace] ?? null;
+          }
+          if (!targetTile) {
+            // Fallback (e.g. scattered cubie body hit): highlight first visible sticker on that cubie
+            targetTile = Object.values(rec.stickerMeshes).find((t): t is THREE.Mesh => Boolean(t)) ?? null;
+          }
+        }
+      }
+    }
+
+    if (targetTile === this.hoveredTileMesh) return;
+    this.hoveredTileMesh = targetTile;
+
+    if (!targetTile) {
+      this.hoverHighlightGroup.visible = false;
+      this.hoverHighlightGroup.parent?.remove(this.hoverHighlightGroup);
+      this.markDirty();
+      return;
+    }
+
+    const isStickerless = this.visualStyle === 'stickerless';
+    const scale = isStickerless ? 0.92 : 0.81;
+    const zOffset = isStickerless ? 0.044 : 0.025;
+    this.hoverHighlightGroup.scale.set(scale, scale, 1);
+    this.hoverHighlightGroup.position.set(0, 0, zOffset);
+    this.hoverHighlightGroup.rotation.set(0, 0, 0);
+    targetTile.add(this.hoverHighlightGroup);
+    this.hoverHighlightGroup.visible = true;
+    this.markDirty();
+  }
+
+  public clearHoveredHit(): void {
+    this.setHoveredHit(null);
   }
 
   /** Returns only meshes belonging to cubies that are still scattered during Smash mode. */
@@ -654,6 +756,7 @@ export class CubeScene {
   }
 
   public syncFromState(state: CubeState): void {
+    this.clearHoveredHit();
     this.physicsPhase = 'normal';
     this.smashBodies = [];
     this.activeCubieIds = [];
@@ -696,6 +799,8 @@ export class CubeScene {
         const tileMat = this.resolveTileMaterial(face, color, cubie.x, cubie.y, cubie.z);
         const tile = new THREE.Mesh(tileGeom, tileMat);
         tile.userData.cubieId = cubie.id;
+        tile.userData.isSticker = true;
+        tile.userData.faceKey = face;
         tile.position.set(
           orient.pos[0] * tileOffset,
           orient.pos[1] * tileOffset,
@@ -915,6 +1020,13 @@ export class CubeScene {
   public dispose(): void {
     this.resizeObserver.disconnect();
     this.disposeCustomTileResources();
+    this.hoverHighlightGroup.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.geometry.dispose();
+        if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
+        else obj.material.dispose();
+      }
+    });
     this.bodyGeometry.dispose();
     this.stickeredTileGeom.dispose();
     this.stickerlessTileGeom.dispose();
