@@ -52,7 +52,7 @@ export class CloudService {
     password: string,
   ): Promise<{ ok: boolean; error?: string; needsEmailConfirm?: boolean }> {
     const sb = getSupabaseClient();
-    if (!sb) return { ok: false, error: 'Chưa cấu hình Supabase URL / Anon Key.' };
+    if (!sb) return { ok: false, error: 'Hệ thống tài khoản online hiện chưa sẵn sàng.' };
 
     const cleanUser = username.trim();
     const cleanEmail = email.trim().toLowerCase();
@@ -80,7 +80,7 @@ export class CloudService {
   /** Sign in with EITHER Username OR Email + Password */
   public async signIn(identifier: string, password: string): Promise<{ ok: boolean; error?: string }> {
     const sb = getSupabaseClient();
-    if (!sb) return { ok: false, error: 'Chưa cấu hình Supabase URL / Anon Key.' };
+    if (!sb) return { ok: false, error: 'Hệ thống tài khoản online hiện chưa sẵn sàng.' };
 
     let email = identifier.trim();
     if (!email.includes('@')) {

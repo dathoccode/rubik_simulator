@@ -98,7 +98,7 @@ export class MatchmakingManager {
   public async startRankedQuickMatch(profile: UserProfile): Promise<{ ok: boolean; error?: string }> {
     const sb = getSupabaseClient();
     if (!sb) {
-      return { ok: false, error: 'Chưa kết nối Supabase — hãy cấu hình Supabase hoặc chọn Đấu với Bot!' };
+      return { ok: false, error: 'Máy chủ online hiện chưa sẵn sàng — hãy thử đấu với Bot 1v1!' };
     }
 
     this.leaveMatch();
@@ -170,7 +170,7 @@ export class MatchmakingManager {
   public async createPrivateRoom(profile: UserProfile): Promise<{ ok: boolean; roomCode?: string; error?: string }> {
     const sb = getSupabaseClient();
     if (!sb) {
-      return { ok: false, error: 'Cần cấu hình Supabase để tạo phòng online.' };
+      return { ok: false, error: 'Máy chủ online hiện chưa sẵn sàng để tạo phòng.' };
     }
     this.leaveMatch();
     this.myProfile = profile;
@@ -184,7 +184,7 @@ export class MatchmakingManager {
   public async joinPrivateRoom(profile: UserProfile, rawCode: string): Promise<{ ok: boolean; error?: string }> {
     const sb = getSupabaseClient();
     if (!sb) {
-      return { ok: false, error: 'Cần cấu hình Supabase để vào phòng online.' };
+      return { ok: false, error: 'Máy chủ online hiện chưa sẵn sàng để vào phòng.' };
     }
     const code = rawCode.trim().toUpperCase();
     if (code.length < 4) return { ok: false, error: 'Mã phòng không hợp lệ.' };
