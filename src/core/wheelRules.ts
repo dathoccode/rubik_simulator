@@ -19,7 +19,7 @@ function resolveViewFace(worldNormal: IntVec3, basis: ViewBasis): FaceKey {
  *
  * - Face U (and opposite D):
  *   - Cells 1,2,3 (vf = -1): UP -> B', DOWN -> B
- *   - Cells 4,5,6 (vf =  0): UP -> E', DOWN -> E
+ *   - Cells 4,5,6 (vf =  0): UP -> S,  DOWN -> S'
  *   - Cells 7,8,9 (vf = +1): UP -> F,  DOWN -> F'
  *
  * - Face F (and opposite B):
@@ -39,7 +39,7 @@ export function resolveLogicalWheelMove(
 ): MoveId {
   if (viewFace === 'U' || viewFace === 'D') {
     if (viewCoord.vf === -1) return wheelUp ? "B'" : 'B';
-    if (viewCoord.vf === 0) return wheelUp ? "E'" : 'E';
+    if (viewCoord.vf === 0) return wheelUp ? 'S' : "S'";
     return wheelUp ? 'F' : "F'";
   }
 

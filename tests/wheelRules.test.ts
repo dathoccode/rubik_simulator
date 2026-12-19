@@ -8,7 +8,7 @@ describe('Cell-Based Mouse Wheel Rules', () => {
     const uNormal: IntVec3 = [0, 1, 0];
     const rows: { z: LayerCoord; up: MoveId; down: MoveId }[] = [
       { z: -1, up: "B'", down: 'B' }, // Cells 1, 2, 3
-      { z: 0, up: "E'", down: 'E' },  // Cells 4, 5, 6
+      { z: 0, up: 'S', down: "S'" },  // Cells 4, 5, 6
       { z: 1, up: 'F', down: "F'" },  // Cells 7, 8, 9
     ];
 
