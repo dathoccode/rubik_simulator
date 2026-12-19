@@ -472,15 +472,22 @@ html[data-theme='light'] .btn-danger {
   color: var(--text);
 }
 
-/* Reassemble CTA floating pill when cube is smashed */
+/* Smash Manual Reassembly & Escalating Cooldown Panel */
 .smash-overlay {
   position: absolute;
   left: 50%;
-  bottom: 54px;
+  bottom: 14px;
   transform: translateX(-50%);
+  width: min(440px, calc(100% - 20px));
   display: none;
-  align-items: center;
-  gap: 10px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: var(--surface-solid);
+  border: 1px solid var(--danger);
+  box-shadow: var(--shadow-lg);
   z-index: 16;
 }
 
@@ -488,19 +495,53 @@ html[data-theme='light'] .btn-danger {
   display: flex;
 }
 
-.reassemble-pill {
-  height: 44px;
-  padding: 0 20px;
-  border-radius: 999px;
-  font-size: 14px;
+.smash-overlay.is-visible ~ .desktop-hint-bar {
+  display: none;
+}
+
+.smash-progress-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
   font-weight: 800;
-  box-shadow: 0 12px 32px rgba(14, 165, 233, 0.45);
+  color: var(--text);
+}
+
+.smash-bar-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--surface-elevated);
+  overflow: hidden;
+}
+
+.smash-bar-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #0ea5e9, #22c55e);
+  transition: width 160ms ease;
+}
+
+.reassemble-pill {
+  height: 38px;
+  width: 100%;
+  padding: 0 14px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  font-weight: 800;
+}
+
+.reassemble-pill:not(:disabled) {
+  box-shadow: 0 8px 24px rgba(14, 165, 233, 0.4);
   animation: pulseGlow 1.6s infinite ease-in-out;
 }
 
 @keyframes pulseGlow {
   0%, 100% { transform: scale(1); }
-  50% { transform: scale(1.04); }
+  50% { transform: scale(1.02); }
 }
 
 /* Solved Toast */

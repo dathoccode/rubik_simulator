@@ -2,8 +2,10 @@ import './styles/main.css';
 import { CloudService } from './cloud/cloudService';
 import { MatchmakingManager } from './cloud/matchmaking';
 import { CubeState, generateScramble } from './core/cubeState';
+import { computeLiveSolveHint } from './core/liveHint';
 import { AdaptiveMoveQueue, type MoveSource } from './core/moveQueue';
 import { getMoveSpec, mapViewRelativeMove, parseNotation } from './core/moves';
+import { SmashPenaltyTracker } from './core/smashPenalty';
 import { SpeedcubeTimer } from './core/timer';
 import type { ActionId, CustomAppearance, MoveId, SavedScrambleSlot } from './core/types';
 import { AudioHaptics } from './input/audioHaptics';
@@ -12,7 +14,7 @@ import { KeymapStore } from './input/keymaps';
 import { CubePointerInteraction } from './render/cubeInteraction';
 import { CubeScene, DEFAULT_WCA_COLORS } from './render/cubeScene';
 import { BEGINNER_STEPS, getStepSetupMoves, getStepSolutionMoves } from './tutorial/beginnerGuide';
-import { AppUI, type TutorialDockState } from './ui/appUI';
+import { AppUI, type LiveHintDockState, type TutorialDockState } from './ui/appUI';
 import type { AppSettings } from './ui/modals';
 
 const SETTINGS_STORAGE_KEY = 'cubezero.settings.v2';
@@ -113,6 +115,7 @@ function bootstrap(): void {
 
   const cubeState = new CubeState();
   const timer = new SpeedcubeTimer();
+  const smashPenalty = new SmashPenaltyTracker();
   const keymap = new KeymapStore(settings.keyPreset);
   const audio = new AudioHaptics();
   audio.setSoundEnabled(settings.soundEnabled);
@@ -133,6 +136,15 @@ function bootstrap(): void {
     completed: false,
   };
   let tutorialAutoTimer: number | null = null;
+
+  // Live guided solver state for current scramble
+  let liveHintState: LiveHintDockState = {
+    active: false,
+    hint: null,
+    cursor: 0,
+    autoRunning: false,
+  };
+  let liveHintAutoTimer: number | null = null;
 
   const cloud = new CloudService((profile) => {
     ui?.updateProfileBadge(profile);
@@ -181,6 +193,24 @@ function bootstrap(): void {
             }
           }
           wasSolvedBeforeMove = solvedNow;
+
+          // Keep Live Guided Hint synchronized with every completed move!
+          if (liveHintState.active && liveHintState.hint) {
+            const expected = liveHintState.hint.moves[liveHintState.cursor];
+            if (expected === moveId) {
+              liveHintState.cursor += 1;
+              if (liveHintState.cursor >= liveHintState.hint.moves.length) {
+                stopLiveHintAuto();
+                liveHintState.hint = computeLiveSolveHint(cubeState);
+                liveHintState.cursor = 0;
+              }
+            } else {
+              stopLiveHintAuto();
+              liveHintState.hint = computeLiveSolveHint(cubeState);
+              liveHintState.cursor = 0;
+            }
+            ui.updateLiveHintDock(liveHintState);
+          }
         }
       },
       onHistoryChange: () => {
@@ -193,6 +223,74 @@ function bootstrap(): void {
     },
     settings.speedMs,
   );
+
+  const stopLiveHintAuto = (): void => {
+    if (liveHintAutoTimer !== null) {
+      window.clearInterval(liveHintAutoTimer);
+      liveHintAutoTimer = null;
+    }
+    liveHintState.autoRunning = false;
+  };
+
+  const stopLiveHint = (): void => {
+    stopLiveHintAuto();
+    if (liveHintState.active) {
+      liveHintState = { active: false, hint: null, cursor: 0, autoRunning: false };
+      ui.updateLiveHintDock(liveHintState);
+    }
+  };
+
+  const refreshLiveHint = (): void => {
+    stopLiveHintAuto();
+    moveQueue.flushAll();
+    liveHintState = {
+      active: true,
+      hint: computeLiveSolveHint(cubeState),
+      cursor: 0,
+      autoRunning: false,
+    };
+    ui.updateLiveHintDock(liveHintState);
+  };
+
+  const toggleLiveHint = (): void => {
+    if (scene.isSmashed() || matchmaking.isPlaying()) return;
+    if (liveHintState.active) {
+      stopLiveHint();
+      return;
+    }
+    stopTutorial();
+    refreshLiveHint();
+  };
+
+  const runLiveHintSingleStep = (): void => {
+    if (!liveHintState.active || !liveHintState.hint || liveHintState.hint.solved) return;
+    const nextMove = liveHintState.hint.moves[liveHintState.cursor];
+    if (!nextMove) {
+      refreshLiveHint();
+      return;
+    }
+    executePhysicalMove(nextMove, false, nextMove);
+  };
+
+  const toggleLiveHintRunSubstep = (): void => {
+    if (!liveHintState.active || !liveHintState.hint || liveHintState.hint.solved) return;
+    if (liveHintAutoTimer !== null) {
+      stopLiveHintAuto();
+      ui.updateLiveHintDock(liveHintState);
+      return;
+    }
+    liveHintState.autoRunning = true;
+    ui.updateLiveHintDock(liveHintState);
+    runLiveHintSingleStep();
+    liveHintAutoTimer = window.setInterval(() => {
+      if (!liveHintState.active || !liveHintState.hint || liveHintState.hint.solved) {
+        stopLiveHintAuto();
+        ui.updateLiveHintDock(liveHintState);
+        return;
+      }
+      runLiveHintSingleStep();
+    }, 320);
+  };
 
   const stopTutorial = (): void => {
     if (tutorialAutoTimer !== null) {
@@ -266,6 +364,7 @@ function bootstrap(): void {
   };
 
   const applyScrambleNotation = (notation: string, animated: boolean): void => {
+    if (scene.isSmashed()) return;
     const moves = parseNotation(notation);
     moveQueue.cancelAll();
     cubeState.reset();
@@ -288,9 +387,13 @@ function bootstrap(): void {
     ui.updateScrambleBanner();
     ui.updateStatsDisplay(0, 0, 0);
     audio.playTurnClick(true);
+    if (liveHintState.active && !animated) {
+      refreshLiveHint();
+    }
   };
 
   const handleScramble = (): void => {
+    if (scene.isSmashed()) return;
     stopTutorial();
     if (matchmaking.isActive()) matchmaking.leaveMatch();
     const scramble = generateScramble(20);
@@ -298,7 +401,9 @@ function bootstrap(): void {
   };
 
   const handleReset = (): void => {
+    if (scene.isSmashed()) return;
     stopTutorial();
+    stopLiveHint();
     moveQueue.cancelAll();
     cubeState.reset();
     scene.syncFromState(cubeState);
@@ -328,18 +433,45 @@ function bootstrap(): void {
     }
   };
 
-  const handleSmashToggle = (): void => {
-    if (scene.getPhysicsPhase() === 'smashed') {
-      audio.playReassembleSound();
-      scene.reassemble();
-    } else if (scene.getPhysicsPhase() === 'normal') {
-      moveQueue.flushAll();
-      audio.playSmashSound();
-      scene.smash();
+  const syncSmashHud = (): void => {
+    const isSmashed = scene.getPhysicsPhase() === 'smashed';
+    const prog = scene.getManualAssemblyProgress();
+    ui.updateSmashState(isSmashed, prog.assembled, prog.total, smashPenalty.getSnapshot());
+  };
+
+  const handleSmashTrigger = (): void => {
+    if (scene.getPhysicsPhase() !== 'normal') return;
+    stopTutorial();
+    stopLiveHint();
+    moveQueue.flushAll();
+    smashPenalty.recordSmash();
+    audio.playSmashSound();
+    scene.smash();
+    syncSmashHud();
+  };
+
+  const handleAutoReassemble = (): void => {
+    if (scene.getPhysicsPhase() !== 'smashed') return;
+    if (!smashPenalty.getSnapshot().canAutoReassemble) return;
+    audio.playReassembleSound();
+    smashPenalty.markReassembled();
+    scene.reassemble();
+  };
+
+  const handlePickScatteredCubie = (cubieId: number): void => {
+    const res = scene.snapSingleCubie(cubieId);
+    if (!res.snapped) return;
+    audio.playTurnClick(false);
+    if (res.allDone) {
+      smashPenalty.markReassembled();
+      audio.playSolvedChime();
     }
+    syncSmashHud();
   };
 
   const startTutorialStep = (stepIndex: number): void => {
+    if (scene.isSmashed()) return;
+    stopLiveHint();
     if (tutorialAutoTimer !== null) {
       window.clearInterval(tutorialAutoTimer);
       tutorialAutoTimer = null;
@@ -399,6 +531,7 @@ function bootstrap(): void {
   };
 
   const handleResumeSavedSlot = (slot: SavedScrambleSlot): void => {
+    if (scene.isSmashed()) return;
     stopTutorial();
     moveQueue.cancelAll();
     cubeState.reset();
@@ -438,7 +571,7 @@ function bootstrap(): void {
         handleRedo();
         break;
       case 'act:smash':
-        handleSmashToggle();
+        handleSmashTrigger();
         break;
       case 'act:resetCamera':
         scene.cameraController.resetView();
@@ -452,7 +585,13 @@ function bootstrap(): void {
     onReset: handleReset,
     onUndo: handleUndo,
     onRedo: handleRedo,
-    onSmashToggle: handleSmashToggle,
+    onSmashTrigger: handleSmashTrigger,
+    onAutoReassemble: handleAutoReassemble,
+    onToggleLiveHint: toggleLiveHint,
+    onLiveHintStep: runLiveHintSingleStep,
+    onLiveHintRunSubstep: toggleLiveHintRunSubstep,
+    onLiveHintRefresh: refreshLiveHint,
+    onLiveHintClose: stopLiveHint,
     onResetCamera: () => scene.cameraController.resetView(),
     onSettingsChange: (patch) => {
       settings = { ...settings, ...patch };
@@ -532,20 +671,37 @@ function bootstrap(): void {
 
   scene = new CubeScene(ui.canvasHost, cubeState, {
     onBasisChange: (basis) => ui.updateViewBasis(basis),
-    onSmashPhaseChange: (phase) => ui.updateSmashState(phase === 'smashed'),
+    onSmashPhaseChange: (phase, assembled, total) => {
+      if (phase === 'normal') {
+        smashPenalty.markReassembled();
+      }
+      ui.updateSmashState(phase === 'smashed', assembled, total, smashPenalty.getSnapshot());
+    },
   });
   scene.setTheme(settings.theme);
   scene.setVisualStyle(settings.cubeStyle, cubeState);
   scene.cameraController.setMode(settings.cameraMode);
   void scene.applyCustomAppearance(appearance, cubeState);
 
-  // Direct raycast drag & wheel on cube faces; background drag passes cleanly to camera orbit!
-  interaction = new CubePointerInteraction(scene, scene.getDomElement(), (physicalMove) => {
-    executePhysicalMove(physicalMove, false);
-  });
+  // Restore smashed state if user refreshed mid-penalty so cooldown cannot be bypassed!
+  if (smashPenalty.getSnapshot().isBroken) {
+    scene.smash();
+    syncSmashHud();
+  }
+
+  // Direct raycast drag & wheel on cube faces; click/sweep scattered pieces while smashed!
+  interaction = new CubePointerInteraction(
+    scene,
+    scene.getDomElement(),
+    (physicalMove) => executePhysicalMove(physicalMove, false),
+    (cubieId) => handlePickScatteredCubie(cubieId),
+  );
   interaction.setEnabled(settings.mouseCubeEnabled);
 
   scene.cameraController.setOrbitGate((clientX, clientY) => {
+    if (scene.getPhysicsPhase() === 'smashed') {
+      return interaction.hitTestScatteredCubie(clientX, clientY) === null;
+    }
     if (!settings.mouseCubeEnabled || scene.isSmashed()) return true;
     return interaction.hitTestCube(clientX, clientY) === null;
   });
@@ -568,6 +724,7 @@ function bootstrap(): void {
   });
 
   let lastFrameTime = performance.now();
+  let lastCooldownTick = 0;
   const loop = (now: number) => {
     const dt = Math.min(50, Math.max(0, now - lastFrameTime));
     lastFrameTime = now;
@@ -579,6 +736,11 @@ function bootstrap(): void {
 
     if (timer.getPhase() === 'running') {
       ui.updateStatsDisplay(timer.getElapsedMs(now), timer.getTurnCount(), timer.getTps(now));
+    }
+
+    if (scene.getPhysicsPhase() === 'smashed' && now - lastCooldownTick >= 500) {
+      lastCooldownTick = now;
+      syncSmashHud();
     }
 
     requestAnimationFrame(loop);

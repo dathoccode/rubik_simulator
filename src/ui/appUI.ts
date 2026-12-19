@@ -1,6 +1,8 @@
 import type { CloudService } from '../cloud/cloudService';
 import type { MatchSessionState, MatchmakingManager } from '../cloud/matchmaking';
+import type { LiveHintResult } from '../core/liveHint';
 import { getRankTier } from '../core/rank';
+import { formatCooldownMs, type SmashPenaltySnapshot } from '../core/smashPenalty';
 import { formatTimeMs, type SpeedcubeTimer } from '../core/timer';
 import type {
   BindableId,
@@ -27,7 +29,13 @@ export interface UIHandlers {
   onReset: () => void;
   onUndo: () => void;
   onRedo: () => void;
-  onSmashToggle: () => void;
+  onSmashTrigger: () => void;
+  onAutoReassemble: () => void;
+  onToggleLiveHint: () => void;
+  onLiveHintStep: () => void;
+  onLiveHintRunSubstep: () => void;
+  onLiveHintRefresh: () => void;
+  onLiveHintClose: () => void;
   onResetCamera: () => void;
   onSettingsChange: (patch: Partial<AppSettings>) => void;
   onAppearanceChange: (patch: Partial<CustomAppearance>) => void;
@@ -53,6 +61,13 @@ export interface TutorialDockState {
   cursor: number;
   wrongFlash: boolean;
   completed: boolean;
+}
+
+export interface LiveHintDockState {
+  active: boolean;
+  hint: LiveHintResult | null;
+  cursor: number;
+  autoRunning: boolean;
 }
 
 const TAB_MOVES: Record<KeypadTab, readonly MoveId[]> = {
@@ -104,6 +119,7 @@ export class AppUI {
   private undoBtn!: HTMLButtonElement;
   private redoBtn!: HTMLButtonElement;
   private smashBtn!: HTMLButtonElement;
+  private hintBtn!: HTMLButtonElement;
   private keypadToggleBtn!: HTMLButtonElement;
   private rankBadgeEl!: HTMLElement;
   private keypadDockEl!: HTMLElement;
@@ -205,9 +221,112 @@ export class AppUI {
     this.updateCameraBadge();
   }
 
-  public updateSmashState(isSmashed: boolean): void {
+  public updateSmashState(
+    isSmashed: boolean,
+    assembled: number,
+    total: number,
+    penalty: SmashPenaltySnapshot,
+  ): void {
     this.smashOverlayEl.classList.toggle('is-visible', isSmashed);
     this.smashBtn.classList.toggle('is-active', isSmashed);
+    if (!isSmashed) return;
+
+    const isVi = this.settings.locale === 'vi';
+    const pct = Math.min(100, Math.round((assembled / Math.max(1, total)) * 100));
+    const remaining = penalty.remainingMs;
+    const unlocked = penalty.canAutoReassemble;
+
+    const autoBtnLabel = unlocked
+      ? isVi
+        ? '🧲 Tự động lắp lại (Đã mở khóa!)'
+        : '🧲 Auto-Reassemble (Unlocked!)'
+      : isVi
+        ? `🔒 Tự động lắp lại (chờ ${formatCooldownMs(remaining)} • Lần đập #${penalty.smashCount})`
+        : `🔒 Auto-Reassemble (wait ${formatCooldownMs(remaining)} • Smash #${penalty.smashCount})`;
+
+    this.smashOverlayEl.innerHTML = `
+      <div class="smash-progress-row">
+        <span>🧩 ${isVi ? 'Lắp thủ công bằng tay' : 'Manual Hand Reassembly'}</span>
+        <span style="font-family:var(--font-mono);color:var(--accent)">${assembled} / ${total}</span>
+      </div>
+      <div class="smash-bar-track"><div class="smash-bar-fill" style="width:${pct}%"></div></div>
+      <div class="setting-desc">
+        ${
+          isVi
+            ? 'Bấm hoặc quét qua từng viên rời để lắp lại ngay — hoặc chờ hết thời gian phạt (tăng +10 phút mỗi lần đập!).'
+            : 'Click or sweep across each scattered cubie to snap it back — or wait for the escalating cooldown (+10 min per smash!).'
+        }
+      </div>
+      <button type="button" class="btn ${unlocked ? 'btn-primary' : ''} reassemble-pill" data-action="auto-reassemble" ${unlocked ? '' : 'disabled'}>
+        ${autoBtnLabel}
+      </button>
+    `;
+
+    this.smashOverlayEl
+      .querySelector('[data-action="auto-reassemble"]')
+      ?.addEventListener('click', () => this.handlers.onAutoReassemble());
+  }
+
+  public updateLiveHintDock(state: LiveHintDockState): void {
+    this.hintBtn.classList.toggle('is-active', state.active);
+    if (!state.active || !state.hint) {
+      this.tutorialDockEl.classList.remove('is-visible');
+      return;
+    }
+
+    const isVi = this.settings.locale === 'vi';
+    const h = state.hint;
+
+    const tokensHtml = h.solved
+      ? ''
+      : h.moves
+          .map((m, idx) => {
+            let cls = 'tut-token';
+            if (idx < state.cursor) cls += ' is-done';
+            else if (idx === state.cursor) cls += ' is-current';
+            return `<span class="${cls}">${m}</span>`;
+          })
+          .join('');
+
+    this.tutorialDockEl.innerHTML = `
+      <div class="tutorial-dock-head">
+        <span class="tutorial-dock-title">💡 ${isVi ? h.stageTitleVi : h.stageTitleEn}</span>
+        <button type="button" class="btn btn-icon" style="height:26px;width:26px" data-hint="close">${ICONS.close}</button>
+      </div>
+      <div class="setting-desc">${isVi ? h.explanationVi : h.explanationEn}</div>
+      ${tokensHtml ? `<div class="tutorial-tokens">${tokensHtml}</div>` : ''}
+      ${
+        !h.solved
+          ? `<div class="tutorial-dock-actions">
+              <button type="button" class="btn btn-primary" style="height:30px;font-size:11.5px" data-hint="step">${isVi ? '▶ Làm 1 bước' : '▶ Do 1 Move'}</button>
+              <button type="button" class="btn btn-success" style="height:30px;font-size:11.5px" data-hint="run">${
+                state.autoRunning
+                  ? isVi
+                    ? '⏸ Dừng chạy'
+                    : '⏸ Pause'
+                  : isVi
+                    ? '⏩ Chạy hết bước này'
+                    : '⏩ Run Sub-step'
+              }</button>
+              <button type="button" class="btn" style="height:30px;font-size:11.5px" data-hint="refresh">${isVi ? '↻ Tính lại' : '↻ Recalc'}</button>
+            </div>`
+          : ''
+      }
+    `;
+
+    this.tutorialDockEl.classList.add('is-visible');
+    this.tutorialDockEl
+      .querySelector('[data-hint="close"]')
+      ?.addEventListener('click', () => this.handlers.onLiveHintClose());
+    this.tutorialDockEl
+      .querySelector('[data-hint="step"]')
+      ?.addEventListener('click', () => this.handlers.onLiveHintStep());
+    this.tutorialDockEl
+      .querySelector('[data-hint="run"]')
+      ?.addEventListener('click', () => this.handlers.onLiveHintRunSubstep());
+    this.tutorialDockEl
+      .querySelector('[data-hint="refresh"]')
+      ?.addEventListener('click', () => this.handlers.onLiveHintRefresh());
   }
 
   public updateProfileBadge(profile: UserProfile): void {
@@ -491,6 +610,7 @@ export class AppUI {
         <button type="button" class="btn" data-action="open-online">
           ${ICONS.swords}<span class="rank-mini-pill" data-ref="rank-badge"></span>
         </button>
+        <button type="button" class="btn btn-icon desktop-only-btn" data-action="toggle-live-hint" title="Gợi ý giải bước hiện tại">${ICONS.bulb}</button>
         <button type="button" class="btn btn-icon desktop-only-btn" data-action="open-tutorial" title="Tutorial">${ICONS.book}</button>
         <button type="button" class="btn btn-icon desktop-only-btn" data-action="open-scramble-io" title="Scramble & Cloud">${ICONS.cloud}</button>
         <button type="button" class="btn btn-icon desktop-only-btn" data-action="open-customize" title="Customize">${ICONS.palette}</button>
@@ -538,11 +658,6 @@ export class AppUI {
 
     this.smashOverlayEl = document.createElement('div');
     this.smashOverlayEl.className = 'smash-overlay';
-    this.smashOverlayEl.innerHTML = `
-      <button type="button" class="btn btn-primary reassemble-pill" data-action="reassemble">
-        🧲 <span data-i18n="reassemble"></span>
-      </button>
-    `;
     stage.appendChild(this.smashOverlayEl);
 
     this.moveTickerEl = document.createElement('div');
@@ -592,6 +707,7 @@ export class AppUI {
     this.undoBtn = topbar.querySelector('[data-action="undo"]')!;
     this.redoBtn = topbar.querySelector('[data-action="redo"]')!;
     this.smashBtn = topbar.querySelector('[data-action="smash"]')!;
+    this.hintBtn = topbar.querySelector('[data-action="toggle-live-hint"]')!;
     this.keypadToggleBtn = topbar.querySelector('[data-action="toggle-keypad"]')!;
     this.rankBadgeEl = topbar.querySelector('[data-ref="rank-badge"]')!;
     this.keypadGridEl = this.keypadDockEl.querySelector('[data-ref="keypad-grid"]')!;
@@ -618,10 +734,8 @@ export class AppUI {
     });
     this.undoBtn.addEventListener('click', () => this.handlers.onUndo());
     this.redoBtn.addEventListener('click', () => this.handlers.onRedo());
-    this.smashBtn.addEventListener('click', () => this.handlers.onSmashToggle());
-    this.smashOverlayEl
-      .querySelector('[data-action="reassemble"]')
-      ?.addEventListener('click', () => this.handlers.onSmashToggle());
+    this.smashBtn.addEventListener('click', () => this.handlers.onSmashTrigger());
+    this.hintBtn.addEventListener('click', () => this.handlers.onToggleLiveHint());
 
     topbar.querySelector('[data-action="open-online"]')?.addEventListener('click', () => this.openModalKind('online'));
     topbar.querySelector('[data-action="open-tutorial"]')?.addEventListener('click', () => this.openModalKind('tutorial'));
@@ -803,6 +917,7 @@ export class AppUI {
       onImportScramble: this.handlers.onImportScramble,
       onResumeSavedSlot: this.handlers.onResumeSavedSlot,
       onStartTutorialStep: this.handlers.onStartTutorialStep,
+      onOpenLiveHint: () => this.handlers.onToggleLiveHint(),
       onClearHistory: this.handlers.onClearHistory,
     });
   }

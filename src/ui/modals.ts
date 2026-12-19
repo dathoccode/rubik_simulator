@@ -1,6 +1,6 @@
 import type { CloudService } from '../cloud/cloudService';
 import type { MatchmakingManager } from '../cloud/matchmaking';
-import { getSupabaseConfig, isSupabaseConfigured, saveRuntimeSupabaseConfig } from '../cloud/supabaseClient';
+import { isSupabaseConfigured } from '../cloud/supabaseClient';
 import { ACTION_IDS, ALL_MOVE_IDS, DOUBLE_MOVES, validateNotation } from '../core/moves';
 import { formatRankLabel, getRankTier } from '../core/rank';
 import { formatTimeMs, type SpeedcubeTimer } from '../core/timer';
@@ -78,6 +78,7 @@ export interface ModalContext {
   onImportScramble: (notation: string, animated: boolean) => void;
   onResumeSavedSlot: (slot: SavedScrambleSlot) => void;
   onStartTutorialStep: (stepIndex: number) => void;
+  onOpenLiveHint: () => void;
   onClearHistory: () => void;
 }
 
@@ -389,18 +390,27 @@ function renderTutorialModal(ctx: ModalContext): void {
   ctx.card.innerHTML = `
     ${headerHtml(isVi ? 'Hướng dẫn giải Rubik 3×3 (7 bước cho người mới)' : 'Beginner 7-Step 3×3 Tutorial')}
     <div class="modal-body">
-      <div class="status-banner">
-        ${
-          isVi
-            ? 'Chọn bất kỳ bước nào và bấm "Thực hành 3D" để tự động dựng thế mẫu trên khối 3D, xem mô phỏng từng bước chậm, hoặc tự bấm kiểm tra đúng/sai!'
-            : 'Click "Practice 3D" on any step to set up the exact case on the 3D cube, watch slow-motion demos, or practice with live move checking!'
-        }
+      <div class="status-banner" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+        <span>
+          ${
+            isVi
+              ? 'Muốn giải ngay trạng thái Scramble hiện tại trên khối 3D của bạn?'
+              : 'Want step-by-step live hints for your current scrambled 3D cube?'
+          }
+        </span>
+        <button type="button" class="btn btn-primary" style="height:32px;font-size:12px" data-action="open-live-hint">
+          💡 ${isVi ? 'Hướng dẫn giải khối hiện tại' : 'Live Hint for Current Cube'}
+        </button>
       </div>
       ${cardsHtml}
     </div>
   `;
 
   bindClose(ctx);
+  ctx.card.querySelector('[data-action="open-live-hint"]')?.addEventListener('click', () => {
+    ctx.closeModal();
+    ctx.onOpenLiveHint();
+  });
   ctx.card.querySelectorAll<HTMLButtonElement>('[data-practice]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const idx = Number(btn.dataset.practice);
@@ -825,13 +835,13 @@ function renderOnlineModal(ctx: ModalContext): void {
       }
 
       <div class="card-box">
-        <span class="setting-label">${isVi ? 'Ghép trận Online Realtime (Supabase)' : 'Realtime Online Matchmaking (Supabase)'}</span>
+        <span class="setting-label">${isVi ? 'Ghép trận Online Realtime' : 'Realtime Online Matchmaking'}</span>
         ${
           !configured
             ? `<div class="setting-desc">${
                 isVi
-                  ? 'Chưa cấu hình Supabase URL/Key. Bạn có thể bấm nút "Tài khoản / Cloud" để nhập key, hoặc đấu thử ngay với Bot 1v1 bên dưới!'
-                  : 'Supabase is not configured yet. Set your keys in Account / Cloud Setup, or test 1v1 against CubeBot right now!'
+                  ? 'Máy chủ online hiện chưa sẵn sàng. Bạn có thể đấu thử ngay với Bot 1v1 bên dưới!'
+                  : 'Online server is currently unavailable. You can play 1v1 against CubeBot right now!'
               }</div>`
             : ''
         }
@@ -926,18 +936,27 @@ function renderOnlineModal(ctx: ModalContext): void {
 }
 
 /* ============================================================================
- * 6. ACCOUNT LOGIN / REGISTER & SUPABASE CLOUD CONFIG MODAL
+ * 6. ACCOUNT LOGIN / REGISTER MODAL
  * ============================================================================ */
 function renderAccountModal(ctx: ModalContext): void {
   const isVi = ctx.settings.locale === 'vi';
   const profile = ctx.cloud.getProfile();
   const signedIn = ctx.cloud.isSignedIn();
-  const cfg = getSupabaseConfig();
+  const configured = isSupabaseConfigured();
   const tier = getRankTier(profile.elo);
 
   ctx.card.innerHTML = `
-    ${headerHtml(isVi ? 'Tài khoản & Kết nối Cloud Database' : 'Account & Cloud Database')}
+    ${headerHtml(isVi ? 'Tài khoản' : 'Account')}
     <div class="modal-body">
+      ${
+        !configured
+          ? `<div class="status-banner">${
+              isVi
+                ? 'Hệ thống tài khoản online hiện chưa sẵn sàng. Bạn vẫn có thể chơi ở chế độ Khách (Guest).'
+                : 'Online accounts are currently unavailable. You can still play in Guest mode.'
+            }</div>`
+          : ''
+      }
       ${
         signedIn
           ? `
@@ -959,38 +978,21 @@ function renderAccountModal(ctx: ModalContext): void {
           : `
         <div class="card-box">
           <span class="setting-label">${isVi ? 'Đăng nhập (Username hoặc Email + Mật khẩu)' : 'Sign In (Username or Email + Password)'}</span>
-          <input type="text" class="text-input" placeholder="${isVi ? 'Username hoặc Email' : 'Username or Email'}" data-ref="login-id" />
-          <input type="password" class="text-input" placeholder="${isVi ? 'Mật khẩu' : 'Password'}" data-ref="login-pw" />
-          <button type="button" class="btn btn-primary" data-action="signin">${isVi ? 'Đăng nhập' : 'Sign In'}</button>
+          <input type="text" class="text-input" placeholder="${isVi ? 'Username hoặc Email' : 'Username or Email'}" data-ref="login-id" ${!configured ? 'disabled' : ''} />
+          <input type="password" class="text-input" placeholder="${isVi ? 'Mật khẩu' : 'Password'}" data-ref="login-pw" ${!configured ? 'disabled' : ''} />
+          <button type="button" class="btn btn-primary" data-action="signin" ${!configured ? 'disabled' : ''}>${isVi ? 'Đăng nhập' : 'Sign In'}</button>
         </div>
 
         <div class="card-box">
-          <span class="setting-label">${isVi ? 'Tạo tài khoản mới (Mật khẩu băm bảo mật trên Supabase)' : 'Create Account (Hashed Password via Supabase Auth)'}</span>
-          <input type="text" class="text-input" placeholder="Username (3-24 ký tự)" data-ref="reg-user" />
-          <input type="email" class="text-input" placeholder="Email" data-ref="reg-email" />
-          <input type="password" class="text-input" placeholder="${isVi ? 'Mật khẩu (>= 6 ký tự)' : 'Password (min 6 chars)'}" data-ref="reg-pw" />
-          <button type="button" class="btn btn-success" data-action="signup">${isVi ? 'Đăng ký tài khoản' : 'Sign Up'}</button>
+          <span class="setting-label">${isVi ? 'Tạo tài khoản mới' : 'Create Account'}</span>
+          <input type="text" class="text-input" placeholder="Username (3-24 ký tự)" data-ref="reg-user" ${!configured ? 'disabled' : ''} />
+          <input type="email" class="text-input" placeholder="Email" data-ref="reg-email" ${!configured ? 'disabled' : ''} />
+          <input type="password" class="text-input" placeholder="${isVi ? 'Mật khẩu (>= 6 ký tự)' : 'Password (min 6 chars)'}" data-ref="reg-pw" ${!configured ? 'disabled' : ''} />
+          <button type="button" class="btn btn-success" data-action="signup" ${!configured ? 'disabled' : ''}>${isVi ? 'Đăng ký tài khoản' : 'Sign Up'}</button>
         </div>
         <div class="setting-desc" data-ref="auth-msg"></div>
       `
       }
-
-      <div class="card-box">
-        <span class="setting-label">⚙️ ${isVi ? 'Cấu hình Supabase Cloud' : 'Supabase Cloud Configuration'}</span>
-        <div class="setting-desc">
-          ${
-            isVi
-              ? 'Chạy file <code>supabase/schema.sql</code> trong Supabase SQL Editor rồi dán Project URL & Anon Key vào đây (hoặc file <code>.env.local</code>).'
-              : 'Run <code>supabase/schema.sql</code> in Supabase SQL Editor, then paste your Project URL & Anon Key here (or in <code>.env.local</code>).'
-          }
-        </div>
-        <input type="url" class="text-input" placeholder="https://xxxx.supabase.co" value="${cfg?.url ?? ''}" data-ref="sb-url" />
-        <input type="password" class="text-input" placeholder="Supabase Anon Public Key" value="${cfg?.anonKey ?? ''}" data-ref="sb-key" />
-        <div style="display:flex;gap:8px">
-          <button type="button" class="btn btn-primary" data-action="save-sb">${isVi ? 'Lưu kết nối' : 'Save Connection'}</button>
-          <span class="setting-desc" style="align-self:center">${cfg ? '🟢 Connected' : '⚪ Offline / Guest Mode'}</span>
-        </div>
-      </div>
     </div>
   `;
 
@@ -1046,14 +1048,6 @@ function renderAccountModal(ctx: ModalContext): void {
 
   ctx.card.querySelector('[data-action="signout"]')?.addEventListener('click', async () => {
     await ctx.cloud.signOut();
-    ctx.rerender();
-  });
-
-  ctx.card.querySelector('[data-action="save-sb"]')?.addEventListener('click', async () => {
-    const url = ctx.card.querySelector<HTMLInputElement>('[data-ref="sb-url"]')?.value ?? '';
-    const key = ctx.card.querySelector<HTMLInputElement>('[data-ref="sb-key"]')?.value ?? '';
-    saveRuntimeSupabaseConfig(url, key);
-    await ctx.cloud.initialize();
     ctx.rerender();
   });
 }
@@ -1124,6 +1118,7 @@ function renderMobileMenuModal(ctx: ModalContext): void {
     ${headerHtml(dict.menu)}
     <div class="modal-body">
       <div class="menu-grid">
+        <button type="button" class="btn btn-primary" data-act="live-hint">${ICONS.bulb} ${s.locale === 'vi' ? 'Gợi ý giải khối hiện tại' : 'Live Solve Hint'}</button>
         <button type="button" class="btn" data-go="tutorial">${ICONS.book} ${dict.tutorial}</button>
         <button type="button" class="btn" data-go="scrambleIo">${ICONS.cloud} ${dict.scrambleIo}</button>
         <button type="button" class="btn" data-go="customize">${ICONS.palette} ${dict.customize}</button>
@@ -1141,6 +1136,10 @@ function renderMobileMenuModal(ctx: ModalContext): void {
   bindClose(ctx);
   ctx.card.querySelectorAll<HTMLButtonElement>('[data-go]').forEach((btn) => {
     btn.addEventListener('click', () => ctx.openModal(btn.dataset.go as ModalKind));
+  });
+  ctx.card.querySelector('[data-act="live-hint"]')?.addEventListener('click', () => {
+    ctx.closeModal();
+    ctx.onOpenLiveHint();
   });
   ctx.card.querySelector('[data-act="toggle-keypad"]')?.addEventListener('click', () => {
     ctx.onSettingsChange({ keypadVisible: !s.keypadVisible });
