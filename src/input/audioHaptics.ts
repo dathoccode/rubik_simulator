@@ -174,6 +174,36 @@ export class AudioHaptics {
     osc.stop(now + 0.44);
   }
 
+  /** Short low feedback buzz for wrong or locked tutorial move */
+  public playWrongTone(): void {
+    if (this.hapticsEnabled && typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+      try {
+        navigator.vibrate([22, 30, 22]);
+      } catch {
+        // ignore
+      }
+    }
+
+    if (!this.soundEnabled) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(190, now);
+    osc.frequency.exponentialRampToValueAtTime(135, now + 0.12);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.09, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.14);
+  }
+
   /** Clean celebratory chord when cube is solved */
   public playSolvedChime(): void {
     if (this.hapticsEnabled && typeof navigator !== 'undefined' && 'vibrate' in navigator) {

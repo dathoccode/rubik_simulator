@@ -18,6 +18,7 @@ import { getDict } from '../i18n/translations';
 import { formatComboLabel, type KeyCombo, type KeymapStore } from '../input/keymaps';
 import { renderMiniCube2D } from '../render/miniCube2D';
 import { BEGINNER_STEPS, getStepSolutionMoves } from '../tutorial/beginnerGuide';
+import type { TutorialSessionSnapshot } from '../tutorial/practiceSession';
 import { ICONS } from './icons';
 import { renderModalByKind, type AppSettings, type ModalKind } from './modals';
 
@@ -55,13 +56,7 @@ export interface UIHandlers {
   getMoveHistory: () => readonly MoveId[];
 }
 
-export interface TutorialDockState {
-  active: boolean;
-  stepIndex: number;
-  cursor: number;
-  wrongFlash: boolean;
-  completed: boolean;
-}
+export type TutorialDockState = TutorialSessionSnapshot;
 
 export interface LiveHintDockState {
   active: boolean;
@@ -427,9 +422,16 @@ export class AppUI {
     });
   }
 
+  public nudgeTutorialDockShake(): void {
+    this.tutorialDockEl.classList.remove('is-shake');
+    void this.tutorialDockEl.offsetWidth; // trigger reflow to restart animation
+    this.tutorialDockEl.classList.add('is-shake');
+  }
+
   public updateTutorialDock(state: TutorialDockState): void {
+    this.tutorialDockEl.classList.toggle('is-locked', state.active && state.lockedWrongMove);
     if (!state.active) {
-      this.tutorialDockEl.classList.remove('is-visible');
+      this.tutorialDockEl.classList.remove('is-visible', 'is-locked');
       return;
     }
 
@@ -441,16 +443,27 @@ export class AppUI {
       .map((m, idx) => {
         let cls = 'tut-token';
         if (idx < state.cursor) cls += ' is-done';
-        else if (idx === state.cursor) cls += state.wrongFlash ? ' is-wrong' : ' is-current';
+        else if (idx === state.cursor) cls += state.lockedWrongMove ? ' is-wrong' : ' is-current';
         return `<span class="${cls}">${m}</span>`;
       })
       .join('');
+
+    const lockedNotice = state.lockedWrongMove
+      ? `<div class="status-banner is-error">
+          ${
+            isVi
+              ? `🔒 Sai bước! Bạn vừa xoay <strong>${state.wrongMovePlayed}</strong> thay vì <strong>${state.expectedMove}</strong>. Đã khóa xoay — hãy Hoàn tác (Ctrl+Z) để xoay lại!`
+              : `🔒 Wrong move! Played <strong>${state.wrongMovePlayed}</strong> instead of <strong>${state.expectedMove}</strong>. Turns locked — Undo (Ctrl+Z) to retry!`
+          }
+        </div>`
+      : '';
 
     this.tutorialDockEl.innerHTML = `
       <div class="tutorial-dock-head">
         <span class="tutorial-dock-title">${isVi ? step.titleVi : step.titleEn}</span>
         <button type="button" class="btn btn-icon" style="height:26px;width:26px" data-tut="exit">${ICONS.close}</button>
       </div>
+      ${lockedNotice}
       <div class="setting-desc">${
         state.completed
           ? isVi
@@ -462,8 +475,12 @@ export class AppUI {
       }</div>
       <div class="tutorial-tokens">${tokensHtml}</div>
       <div class="tutorial-dock-actions">
-        <button type="button" class="btn btn-primary" style="height:30px;font-size:11.5px" data-tut="step">${isVi ? 'Mô phỏng 1 bước' : 'Demo Step'}</button>
-        <button type="button" class="btn" style="height:30px;font-size:11.5px" data-tut="auto">${isVi ? 'Chạy chậm' : 'Auto Play'}</button>
+        ${
+          state.lockedWrongMove
+            ? `<button type="button" class="btn btn-danger" style="height:32px;font-size:12px" data-tut="undo">↩ ${isVi ? 'Hoàn tác bước sai (Ctrl+Z)' : 'Undo Wrong Move (Ctrl+Z)'}</button>`
+            : `<button type="button" class="btn btn-primary" style="height:30px;font-size:11.5px" data-tut="step" ${state.completed ? 'disabled' : ''}>${isVi ? 'Mô phỏng 1 bước' : 'Demo Step'}</button>
+               <button type="button" class="btn" style="height:30px;font-size:11.5px" data-tut="auto" ${state.completed ? 'disabled' : ''}>${isVi ? 'Chạy chậm' : 'Auto Play'}</button>`
+        }
         <button type="button" class="btn" style="height:30px;font-size:11.5px" data-tut="retry">${isVi ? 'Thử lại' : 'Retry'}</button>
         ${
           state.stepIndex < BEGINNER_STEPS.length - 1
@@ -475,6 +492,7 @@ export class AppUI {
 
     this.tutorialDockEl.classList.add('is-visible');
     this.tutorialDockEl.querySelector('[data-tut="exit"]')?.addEventListener('click', () => this.handlers.onTutorialExit());
+    this.tutorialDockEl.querySelector('[data-tut="undo"]')?.addEventListener('click', () => this.handlers.onUndo());
     this.tutorialDockEl.querySelector('[data-tut="step"]')?.addEventListener('click', () => this.handlers.onTutorialDemoStep());
     this.tutorialDockEl.querySelector('[data-tut="auto"]')?.addEventListener('click', () => this.handlers.onTutorialAutoPlay());
     this.tutorialDockEl.querySelector('[data-tut="retry"]')?.addEventListener('click', () => this.handlers.onTutorialResetCase());

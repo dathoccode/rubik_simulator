@@ -13,8 +13,9 @@ import { KeyboardHandler } from './input/keyboardHandler';
 import { KeymapStore } from './input/keymaps';
 import { CubePointerInteraction } from './render/cubeInteraction';
 import { CubeScene, DEFAULT_WCA_COLORS } from './render/cubeScene';
-import { BEGINNER_STEPS, getStepSetupMoves, getStepSolutionMoves } from './tutorial/beginnerGuide';
-import { AppUI, type LiveHintDockState, type TutorialDockState } from './ui/appUI';
+import { BEGINNER_STEPS, getStepSetupMoves } from './tutorial/beginnerGuide';
+import { TutorialPracticeSession } from './tutorial/practiceSession';
+import { AppUI, type LiveHintDockState } from './ui/appUI';
 import type { AppSettings } from './ui/modals';
 
 const SETTINGS_STORAGE_KEY = 'cubezero.settings.v2';
@@ -127,14 +128,8 @@ function bootstrap(): void {
   let keyboard!: KeyboardHandler;
   let wasSolvedBeforeMove = true;
 
-  // Interactive 7-step tutorial session state
-  let tutorialState: TutorialDockState = {
-    active: false,
-    stepIndex: 0,
-    cursor: 0,
-    wrongFlash: false,
-    completed: false,
-  };
+  // Interactive 7-step tutorial session state (supports strict wrong-move lock & Undo/Redo sync)
+  const tutorialSession = new TutorialPracticeSession();
   let tutorialAutoTimer: number | null = null;
 
   // Live guided solver state for current scramble
@@ -292,14 +287,17 @@ function bootstrap(): void {
     }, 320);
   };
 
-  const stopTutorial = (): void => {
+  const stopTutorialAuto = (): void => {
     if (tutorialAutoTimer !== null) {
       window.clearInterval(tutorialAutoTimer);
       tutorialAutoTimer = null;
     }
-    if (tutorialState.active) {
-      tutorialState = { ...tutorialState, active: false };
-      ui.updateTutorialDock(tutorialState);
+  };
+
+  const stopTutorial = (): void => {
+    stopTutorialAuto();
+    if (tutorialSession.isActive()) {
+      ui.updateTutorialDock(tutorialSession.stop());
     }
   };
 
@@ -310,33 +308,31 @@ function bootstrap(): void {
   ): void => {
     if (scene.isSmashed()) return;
 
-    const spec = getMoveSpec(physicalMove);
-    const now = performance.now();
-
-    // Interactive Tutorial practice checking
-    if (tutorialState.active && !tutorialState.completed) {
-      const step = BEGINNER_STEPS[tutorialState.stepIndex];
-      const expectedMoves = getStepSolutionMoves(step);
-      const expected = expectedMoves[tutorialState.cursor];
-      const checkedMove = logicalDisplayMove ?? physicalMove;
-
-      if (checkedMove === expected || physicalMove === expected) {
-        tutorialState.cursor += 1;
-        tutorialState.wrongFlash = false;
-        if (tutorialState.cursor >= expectedMoves.length) {
-          tutorialState.completed = true;
+    // Interactive Tutorial practice checking with strict lock-on-wrong-move!
+    if (tutorialSession.isActive()) {
+      const verdict = tutorialSession.evaluateMove(physicalMove, logicalDisplayMove);
+      if (verdict === 'blocked') {
+        audio.playWrongTone();
+        ui.nudgeTutorialDockShake();
+        return;
+      }
+      if (verdict === 'wrong') {
+        stopTutorialAuto();
+        audio.playWrongTone();
+        ui.updateTutorialDock(tutorialSession.getSnapshot());
+        ui.nudgeTutorialDockShake();
+      } else if (verdict === 'correct') {
+        const snap = tutorialSession.getSnapshot();
+        if (snap.completed) {
+          stopTutorialAuto();
           audio.playSolvedChime();
         }
-        ui.updateTutorialDock(tutorialState);
-      } else {
-        tutorialState.wrongFlash = true;
-        ui.updateTutorialDock(tutorialState);
-        window.setTimeout(() => {
-          tutorialState.wrongFlash = false;
-          ui.updateTutorialDock(tutorialState);
-        }, 420);
+        ui.updateTutorialDock(snap);
       }
     }
+
+    const spec = getMoveSpec(physicalMove);
+    const now = performance.now();
 
     timer.onUserMove(spec.countsAsTurn, now);
     audio.playTurnClick(spec.category === 'rotation');
@@ -419,6 +415,10 @@ function bootstrap(): void {
     if (scene.isSmashed()) return;
     const inv = moveQueue.undo();
     if (inv) {
+      if (tutorialSession.isActive()) {
+        stopTutorialAuto();
+        ui.updateTutorialDock(tutorialSession.onUndo());
+      }
       audio.playTurnClick(false);
       scene.renderNow();
     }
@@ -426,8 +426,22 @@ function bootstrap(): void {
 
   const handleRedo = (): void => {
     if (scene.isSmashed()) return;
+    if (tutorialSession.isLocked()) {
+      audio.playWrongTone();
+      ui.nudgeTutorialDockShake();
+      return;
+    }
     const move = moveQueue.redo();
     if (move) {
+      if (tutorialSession.isActive()) {
+        stopTutorialAuto();
+        const res = tutorialSession.onRedo(move);
+        if (res === 'wrong') {
+          audio.playWrongTone();
+          ui.nudgeTutorialDockShake();
+        }
+        ui.updateTutorialDock(tutorialSession.getSnapshot());
+      }
       audio.playTurnClick(false);
       scene.renderNow();
     }
@@ -472,10 +486,7 @@ function bootstrap(): void {
   const startTutorialStep = (stepIndex: number): void => {
     if (scene.isSmashed()) return;
     stopLiveHint();
-    if (tutorialAutoTimer !== null) {
-      window.clearInterval(tutorialAutoTimer);
-      tutorialAutoTimer = null;
-    }
+    stopTutorialAuto();
     if (matchmaking.isActive()) matchmaking.leaveMatch();
 
     const step = BEGINNER_STEPS[stepIndex];
@@ -493,37 +504,29 @@ function bootstrap(): void {
     ui.updateScrambleBanner();
     ui.updateStatsDisplay(0, 0, 0);
 
-    tutorialState = {
-      active: true,
-      stepIndex,
-      cursor: 0,
-      wrongFlash: false,
-      completed: false,
-    };
-    ui.updateTutorialDock(tutorialState);
+    ui.updateTutorialDock(tutorialSession.start(stepIndex));
   };
 
   const runOneTutorialDemoStep = (): void => {
-    if (!tutorialState.active || tutorialState.completed) return;
-    const step = BEGINNER_STEPS[tutorialState.stepIndex];
-    const expected = getStepSolutionMoves(step)[tutorialState.cursor];
+    const expected = tutorialSession.getExpectedMove();
     if (!expected) return;
     executePhysicalMove(expected, false, expected);
   };
 
   const toggleTutorialAutoPlay = (): void => {
+    if (tutorialSession.isLocked()) {
+      audio.playWrongTone();
+      ui.nudgeTutorialDockShake();
+      return;
+    }
     if (tutorialAutoTimer !== null) {
-      window.clearInterval(tutorialAutoTimer);
-      tutorialAutoTimer = null;
+      stopTutorialAuto();
       return;
     }
     runOneTutorialDemoStep();
     tutorialAutoTimer = window.setInterval(() => {
-      if (!tutorialState.active || tutorialState.completed) {
-        if (tutorialAutoTimer !== null) {
-          window.clearInterval(tutorialAutoTimer);
-          tutorialAutoTimer = null;
-        }
+      if (!tutorialSession.getExpectedMove()) {
+        stopTutorialAuto();
         return;
       }
       runOneTutorialDemoStep();
@@ -660,7 +663,7 @@ function bootstrap(): void {
     onStartTutorialStep: startTutorialStep,
     onTutorialDemoStep: runOneTutorialDemoStep,
     onTutorialAutoPlay: toggleTutorialAutoPlay,
-    onTutorialResetCase: () => startTutorialStep(tutorialState.stepIndex),
+    onTutorialResetCase: () => startTutorialStep(tutorialSession.getSnapshot().stepIndex),
     onTutorialExit: stopTutorial,
     onClearHistory: () => {
       timer.clearRecords();

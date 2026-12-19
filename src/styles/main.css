@@ -676,6 +676,22 @@ html[data-theme='light'] .btn-danger {
   display: flex;
 }
 
+.tutorial-dock.is-locked {
+  border-color: var(--danger);
+  box-shadow: 0 16px 42px rgba(239, 68, 68, 0.28);
+}
+
+.tutorial-dock.is-shake {
+  animation: dockShake 260ms ease;
+}
+
+@keyframes dockShake {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-6px); }
+  50% { transform: translateX(6px); }
+  75% { transform: translateX(-4px); }
+}
+
 .tutorial-dock.is-visible ~ .desktop-hint-bar {
   display: none;
 }
