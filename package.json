@@ -1,0 +1,23 @@
+{
+  "name": "rubik-3d-speedcube",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "High-responsiveness cross-platform 3D 3x3 Rubik's Cube simulator (Desktop Keyboard + Mobile Virtual Keypad)",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "three": "^0.174.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.174.0",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0",
+    "vitest": "^3.0.9"
+  }
+}
