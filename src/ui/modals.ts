@@ -1,6 +1,6 @@
 import type { CloudService } from '../cloud/cloudService';
 import type { MatchmakingManager } from '../cloud/matchmaking';
-import { isSupabaseConfigured } from '../cloud/supabaseClient';
+import { isFirebaseConfigured, isRealtimeConfigured } from '../cloud/firebaseClient';
 import { ACTION_IDS, ALL_MOVE_IDS, DOUBLE_MOVES, validateNotation } from '../core/moves';
 import { formatRankLabel, getRankTier } from '../core/rank';
 import { formatTimeMs, type SpeedcubeTimer } from '../core/timer';
@@ -799,7 +799,7 @@ function renderOnlineModal(ctx: ModalContext): void {
   const isVi = ctx.settings.locale === 'vi';
   const profile = ctx.cloud.getProfile();
   const tier = getRankTier(profile.elo);
-  const configured = isSupabaseConfigured();
+  const configured = isRealtimeConfigured();
   const mState = ctx.matchmaking.getState();
 
   ctx.card.innerHTML = `
@@ -942,7 +942,7 @@ function renderAccountModal(ctx: ModalContext): void {
   const isVi = ctx.settings.locale === 'vi';
   const profile = ctx.cloud.getProfile();
   const signedIn = ctx.cloud.isSignedIn();
-  const configured = isSupabaseConfigured();
+  const configured = isFirebaseConfigured();
   const tier = getRankTier(profile.elo);
 
   ctx.card.innerHTML = `
