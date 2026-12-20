@@ -1,9 +1,20 @@
 import type { MoveId } from '../core/types';
 import { BEGINNER_STEPS, getStepSolutionMoves } from './beginnerGuide';
 
+export interface CustomPracticeMeta {
+  id: string;
+  titleVi: string;
+  titleEn: string;
+  goalVi: string;
+  goalEn: string;
+  moves: MoveId[];
+}
+
 export interface TutorialSessionSnapshot {
   active: boolean;
   stepIndex: number;
+  customMeta: CustomPracticeMeta | null;
+  moves: MoveId[];
   cursor: number;
   expectedMove: MoveId | null;
   lockedWrongMove: boolean;
@@ -12,7 +23,7 @@ export interface TutorialSessionSnapshot {
 }
 
 /**
- * Deterministic state machine for the interactive 7-step Beginner Tutorial:
+ * Deterministic state machine for both the 7-step Beginner Tutorial and CFOP Algorithm Practice:
  * - Advances cursor on each expected move.
  * - On a wrong move: locks further moves until the user rolls back (Undo) or retries.
  * - Keeps cursor & lock state 100% synchronized with Undo and Redo!
@@ -20,6 +31,7 @@ export interface TutorialSessionSnapshot {
 export class TutorialPracticeSession {
   private active = false;
   private stepIndex = 0;
+  private customMeta: CustomPracticeMeta | null = null;
   private expectedMoves: MoveId[] = [];
   private cursor = 0;
   private lockedWrongMove = false;
@@ -30,7 +42,20 @@ export class TutorialPracticeSession {
     const safeIdx = Math.max(0, Math.min(BEGINNER_STEPS.length - 1, stepIndex));
     this.active = true;
     this.stepIndex = safeIdx;
+    this.customMeta = null;
     this.expectedMoves = getStepSolutionMoves(BEGINNER_STEPS[safeIdx]);
+    this.cursor = 0;
+    this.lockedWrongMove = false;
+    this.wrongMovePlayed = null;
+    this.completed = this.expectedMoves.length === 0;
+    return this.getSnapshot();
+  }
+
+  public startCustom(meta: CustomPracticeMeta): TutorialSessionSnapshot {
+    this.active = true;
+    this.stepIndex = -1;
+    this.customMeta = meta;
+    this.expectedMoves = [...meta.moves];
     this.cursor = 0;
     this.lockedWrongMove = false;
     this.wrongMovePlayed = null;
@@ -40,6 +65,7 @@ export class TutorialPracticeSession {
 
   public stop(): TutorialSessionSnapshot {
     this.active = false;
+    this.customMeta = null;
     this.lockedWrongMove = false;
     this.wrongMovePlayed = null;
     this.completed = false;
@@ -125,6 +151,8 @@ export class TutorialPracticeSession {
     return {
       active: this.active,
       stepIndex: this.stepIndex,
+      customMeta: this.customMeta,
+      moves: this.expectedMoves,
       cursor: this.cursor,
       expectedMove: this.active && !this.completed ? (this.expectedMoves[this.cursor] ?? null) : null,
       lockedWrongMove: this.lockedWrongMove,
