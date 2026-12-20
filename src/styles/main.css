@@ -1266,6 +1266,327 @@ html[data-theme='light'] .btn-danger {
   border-color: var(--success);
 }
 
+/* ---------- Notation Guide Modal ---------- */
+.notation-rules-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.notation-rule-pill {
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: var(--surface-solid);
+  border: 1px solid var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.notation-rule-pill strong {
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  color: var(--accent);
+}
+
+.notation-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.notation-card {
+  padding: 10px 11px;
+  border-radius: 12px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--n-accent, var(--accent));
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.notation-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.notation-badge {
+  font-family: var(--font-mono);
+  font-size: 15px;
+  font-weight: 900;
+  color: var(--text);
+}
+
+.notation-arrow {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--surface-solid);
+  border: 1px solid var(--border-strong);
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--accent);
+}
+
+.notation-kbd {
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--surface-solid);
+  border: 1px solid var(--border-strong);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.notation-title {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--text);
+}
+
+/* ---------- Cube Color Picker Net & 6-Face Camera Scanner ---------- */
+.brush-palette {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.brush-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 9px;
+  border: 2px solid var(--border);
+  background: var(--surface-solid);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.brush-btn.is-selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.brush-swatch {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  border: 1px solid rgba(15, 23, 42, 0.35);
+  flex: 0 0 auto;
+}
+
+.brush-name {
+  flex: 1 1 auto;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.brush-count {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.brush-count.is-ok {
+  color: var(--success);
+}
+
+.brush-count.is-bad {
+  color: var(--warn);
+}
+
+.cube-net-layout {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-areas:
+    '. u . .'
+    'l f r b'
+    '. d . .';
+  gap: 8px;
+  max-width: 480px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.net-slot-u { grid-area: u; }
+.net-slot-l { grid-area: l; }
+.net-slot-f { grid-area: f; }
+.net-slot-r { grid-area: r; }
+.net-slot-b { grid-area: b; }
+.net-slot-d { grid-area: d; }
+
+.net-face-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.net-face-label {
+  font-size: 10px;
+  font-weight: 800;
+  text-align: center;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.net-face-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 3px;
+  padding: 4px;
+  border-radius: 8px;
+  background: #0f172a;
+}
+
+.net-cell {
+  aspect-ratio: 1;
+  width: 100%;
+  border-radius: 4px;
+  border: 1px solid rgba(0, 0, 0, 0.3);
+  cursor: pointer;
+  padding: 0;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 900;
+  color: #0f172a;
+  display: grid;
+  place-items: center;
+  touch-action: none;
+  transition: transform 60ms ease;
+}
+
+.net-cell:hover:not(:disabled) {
+  transform: scale(1.08);
+  outline: 2px solid var(--accent);
+  z-index: 2;
+}
+
+.net-cell.is-center {
+  cursor: default;
+  text-shadow: 0 0 4px rgba(255, 255, 255, 0.8);
+}
+
+.scanner-stage {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.scanner-viewfinder {
+  position: relative;
+  flex: 1 1 240px;
+  aspect-ratio: 1;
+  max-height: 290px;
+  border-radius: 14px;
+  overflow: hidden;
+  background: #090d1a;
+  border: 1px solid var(--border-strong);
+  display: grid;
+  place-items: center;
+}
+
+.scanner-video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.scanner-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 16px;
+  text-align: center;
+  z-index: 2;
+}
+
+.scanner-reticle {
+  position: absolute;
+  width: 72%;
+  height: 72%;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  grid-template-rows: repeat(3, 1fr);
+  pointer-events: none;
+  border: 2px solid rgba(56, 189, 248, 0.9);
+  border-radius: 10px;
+  box-shadow: 0 0 0 999px rgba(2, 6, 23, 0.35);
+}
+
+.reticle-cell {
+  border: 1px dashed rgba(255, 255, 255, 0.5);
+  display: grid;
+  place-items: center;
+}
+
+.reticle-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid rgba(15, 23, 42, 0.85);
+  background: rgba(255, 255, 255, 0.25);
+}
+
+.scanner-side {
+  flex: 0 0 130px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  align-items: center;
+}
+
+.scan-mini-grid {
+  width: 114px;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  padding: 5px;
+  border-radius: 10px;
+  background: #0f172a;
+}
+
+.scan-mini-cell {
+  aspect-ratio: 1;
+  border-radius: 4px;
+  display: grid;
+  place-items: center;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 900;
+  color: #0f172a;
+  text-shadow: 0 0 4px rgba(255, 255, 255, 0.8);
+}
+
+@media (max-width: 640px) {
+  .notation-rules-grid,
+  .notation-grid {
+    grid-template-columns: 1fr;
+  }
+  .brush-palette {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .cube-net-layout {
+    gap: 5px;
+  }
+}
+
 /* ---------- Tablet / Split-Window Desktop Tuning (821px..1120px) ---------- */
 @media (max-width: 1120px) and (min-width: 821px) {
   .topbar {

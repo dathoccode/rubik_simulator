@@ -671,6 +671,32 @@ function bootstrap(): void {
       ui.updateStatsDisplay(timer.getElapsedMs(), timer.getTurnCount(), timer.getTps());
     },
     getMoveHistory: () => moveQueue.getMoveHistory(),
+    getCurrentCubeState: () => {
+      moveQueue.flushAll();
+      return cubeState.clone();
+    },
+    onApplyImportedCubeState: (importedState, openLiveHint) => {
+      if (scene.isSmashed()) return;
+      stopTutorial();
+      if (matchmaking.isActive()) matchmaking.leaveMatch();
+      moveQueue.cancelAll();
+      cubeState.cubies = importedState.clone().cubies;
+      scene.syncFromState(cubeState);
+      scene.cameraController.resetView();
+      scene.renderNow();
+
+      wasSolvedBeforeMove = cubeState.isSolved();
+      timer.armForScramble(settings.locale === 'vi' ? '(Nhập từ khối Rubik thực tế)' : '(Imported Physical Cube)');
+      ui.updateScrambleBanner();
+      ui.updateStatsDisplay(0, 0, 0);
+      audio.playTurnClick(true);
+
+      if (openLiveHint) {
+        refreshLiveHint();
+      } else if (liveHintState.active) {
+        refreshLiveHint();
+      }
+    },
   });
 
   scene = new CubeScene(ui.canvasHost, cubeState, {

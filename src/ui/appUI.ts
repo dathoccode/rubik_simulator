@@ -1,5 +1,6 @@
 import type { CloudService } from '../cloud/cloudService';
 import type { MatchSessionState, MatchmakingManager } from '../cloud/matchmaking';
+import type { CubeState } from '../core/cubeState';
 import type { LiveHintResult } from '../core/liveHint';
 import { getRankTier } from '../core/rank';
 import { formatCooldownMs, type SmashPenaltySnapshot } from '../core/smashPenalty';
@@ -54,6 +55,8 @@ export interface UIHandlers {
   onTutorialExit: () => void;
   onClearHistory: () => void;
   getMoveHistory: () => readonly MoveId[];
+  getCurrentCubeState: () => CubeState;
+  onApplyImportedCubeState: (state: CubeState, openLiveHint: boolean) => void;
 }
 
 export type TutorialDockState = TutorialSessionSnapshot;
@@ -95,6 +98,7 @@ export class AppUI {
 
   private activeTab: KeypadTab = 'faces';
   private openModal: ModalKind = 'none';
+  private modalCleanup: (() => void) | null = null;
   private listeningBindId: BindableId | null = null;
   private keybindTab: 'moves' | 'doubles' | 'actions' = 'moves';
   private toastTimeout: number | null = null;
@@ -162,6 +166,7 @@ export class AppUI {
   }
 
   public openModalKind(kind: ModalKind): void {
+    this.runModalCleanup();
     this.openModal = kind;
     this.listeningBindId = null;
     this.renderModalContent();
@@ -169,9 +174,21 @@ export class AppUI {
   }
 
   public closeModal(): void {
+    this.runModalCleanup();
     this.openModal = 'none';
     this.listeningBindId = null;
     this.modalBackdropEl.classList.remove('is-open');
+  }
+
+  private runModalCleanup(): void {
+    if (this.modalCleanup) {
+      try {
+        this.modalCleanup();
+      } catch {
+        // ignore
+      }
+      this.modalCleanup = null;
+    }
   }
 
   public updateSettings(next: AppSettings): void {
@@ -286,7 +303,10 @@ export class AppUI {
     this.tutorialDockEl.innerHTML = `
       <div class="tutorial-dock-head">
         <span class="tutorial-dock-title">💡 ${isVi ? h.stageTitleVi : h.stageTitleEn}</span>
-        <button type="button" class="btn btn-icon" style="height:26px;width:26px" data-hint="close">${ICONS.close}</button>
+        <div style="display:flex;gap:4px">
+          <button type="button" class="btn" style="height:26px;padding:0 7px;font-size:11px" data-hint="notation">📖 ${isVi ? 'Ký hiệu' : 'Notation'}</button>
+          <button type="button" class="btn btn-icon" style="height:26px;width:26px" data-hint="close">${ICONS.close}</button>
+        </div>
       </div>
       <div class="setting-desc">${isVi ? h.explanationVi : h.explanationEn}</div>
       ${tokensHtml ? `<div class="tutorial-tokens">${tokensHtml}</div>` : ''}
@@ -310,6 +330,9 @@ export class AppUI {
     `;
 
     this.tutorialDockEl.classList.add('is-visible');
+    this.tutorialDockEl
+      .querySelector('[data-hint="notation"]')
+      ?.addEventListener('click', () => this.openModalKind('notation'));
     this.tutorialDockEl
       .querySelector('[data-hint="close"]')
       ?.addEventListener('click', () => this.handlers.onLiveHintClose());
@@ -461,7 +484,10 @@ export class AppUI {
     this.tutorialDockEl.innerHTML = `
       <div class="tutorial-dock-head">
         <span class="tutorial-dock-title">${isVi ? step.titleVi : step.titleEn}</span>
-        <button type="button" class="btn btn-icon" style="height:26px;width:26px" data-tut="exit">${ICONS.close}</button>
+        <div style="display:flex;gap:4px">
+          <button type="button" class="btn" style="height:26px;padding:0 7px;font-size:11px" data-tut="notation">📖 ${isVi ? 'Ký hiệu' : 'Notation'}</button>
+          <button type="button" class="btn btn-icon" style="height:26px;width:26px" data-tut="exit">${ICONS.close}</button>
+        </div>
       </div>
       ${lockedNotice}
       <div class="setting-desc">${
@@ -491,6 +517,7 @@ export class AppUI {
     `;
 
     this.tutorialDockEl.classList.add('is-visible');
+    this.tutorialDockEl.querySelector('[data-tut="notation"]')?.addEventListener('click', () => this.openModalKind('notation'));
     this.tutorialDockEl.querySelector('[data-tut="exit"]')?.addEventListener('click', () => this.handlers.onTutorialExit());
     this.tutorialDockEl.querySelector('[data-tut="undo"]')?.addEventListener('click', () => this.handlers.onUndo());
     this.tutorialDockEl.querySelector('[data-tut="step"]')?.addEventListener('click', () => this.handlers.onTutorialDemoStep());
@@ -629,6 +656,8 @@ export class AppUI {
           ${ICONS.swords}<span class="rank-mini-pill" data-ref="rank-badge"></span>
         </button>
         <button type="button" class="btn btn-icon desktop-only-btn" data-action="toggle-live-hint" title="Gợi ý giải bước hiện tại">${ICONS.bulb}</button>
+        <button type="button" class="btn btn-icon desktop-only-btn" data-action="open-cube-input" title="Nhập màu / Chụp 6 mặt Rubik">${ICONS.scan}</button>
+        <button type="button" class="btn btn-icon desktop-only-btn" data-action="open-notation" title="Giải thích ký hiệu xoay">${ICONS.help}</button>
         <button type="button" class="btn btn-icon desktop-only-btn" data-action="open-tutorial" title="Tutorial">${ICONS.book}</button>
         <button type="button" class="btn btn-icon desktop-only-btn" data-action="open-scramble-io" title="Scramble & Cloud">${ICONS.cloud}</button>
         <button type="button" class="btn btn-icon desktop-only-btn" data-action="open-customize" title="Customize">${ICONS.palette}</button>
@@ -756,6 +785,8 @@ export class AppUI {
     this.hintBtn.addEventListener('click', () => this.handlers.onToggleLiveHint());
 
     topbar.querySelector('[data-action="open-online"]')?.addEventListener('click', () => this.openModalKind('online'));
+    topbar.querySelector('[data-action="open-cube-input"]')?.addEventListener('click', () => this.openModalKind('cubeInput'));
+    topbar.querySelector('[data-action="open-notation"]')?.addEventListener('click', () => this.openModalKind('notation'));
     topbar.querySelector('[data-action="open-tutorial"]')?.addEventListener('click', () => this.openModalKind('tutorial'));
     topbar.querySelector('[data-action="open-scramble-io"]')?.addEventListener('click', () => this.openModalKind('scrambleIo'));
     topbar.querySelector('[data-action="open-customize"]')?.addEventListener('click', () => this.openModalKind('customize'));
@@ -901,7 +932,8 @@ export class AppUI {
   }
 
   private renderModalContent(): void {
-    renderModalByKind(this.openModal, {
+    this.runModalCleanup();
+    const cleanup = renderModalByKind(this.openModal, {
       card: this.modalCardEl,
       settings: this.settings,
       appearance: this.appearance,
@@ -936,7 +968,13 @@ export class AppUI {
       onResumeSavedSlot: this.handlers.onResumeSavedSlot,
       onStartTutorialStep: this.handlers.onStartTutorialStep,
       onOpenLiveHint: () => this.handlers.onToggleLiveHint(),
+      onTryMove: (moveId) => this.handlers.onMoveInput(moveId),
+      getCurrentCubeState: this.handlers.getCurrentCubeState,
+      onApplyImportedCubeState: this.handlers.onApplyImportedCubeState,
       onClearHistory: this.handlers.onClearHistory,
     });
+    if (typeof cleanup === 'function') {
+      this.modalCleanup = cleanup;
+    }
   }
 }

@@ -24,12 +24,17 @@ import { getDict } from '../i18n/translations';
 import { formatComboLabel, type KeyCombo, type KeymapStore } from '../input/keymaps';
 import { DEFAULT_WCA_COLORS } from '../render/cubeScene';
 import { BEGINNER_STEPS } from '../tutorial/beginnerGuide';
+import type { CubeState } from '../core/cubeState';
+import { renderCubeInputModal } from './cubeInputModal';
 import { ICONS } from './icons';
+import { renderNotationModal } from './notationModal';
 
 export type ModalKind =
   | 'none'
   | 'settings'
   | 'tutorial'
+  | 'notation'
+  | 'cubeInput'
   | 'scrambleIo'
   | 'customize'
   | 'online'
@@ -79,6 +84,9 @@ export interface ModalContext {
   onResumeSavedSlot: (slot: SavedScrambleSlot) => void;
   onStartTutorialStep: (stepIndex: number) => void;
   onOpenLiveHint: () => void;
+  onTryMove: (moveId: MoveId) => void;
+  getCurrentCubeState: () => CubeState;
+  onApplyImportedCubeState: (state: CubeState, openLiveHint: boolean) => void;
   onClearHistory: () => void;
 }
 
@@ -115,7 +123,7 @@ function readImageAsResizedDataUrl(file: File, maxDim: number): Promise<string> 
   });
 }
 
-export function renderModalByKind(kind: ModalKind, ctx: ModalContext): void {
+export function renderModalByKind(kind: ModalKind, ctx: ModalContext): (() => void) | void {
   switch (kind) {
     case 'settings':
       renderSettingsModal(ctx);
@@ -123,6 +131,24 @@ export function renderModalByKind(kind: ModalKind, ctx: ModalContext): void {
     case 'tutorial':
       renderTutorialModal(ctx);
       break;
+    case 'notation':
+      renderNotationModal({
+        card: ctx.card,
+        locale: ctx.settings.locale,
+        keymap: ctx.keymap,
+        onTryMove: ctx.onTryMove,
+        onClose: ctx.closeModal,
+      });
+      break;
+    case 'cubeInput':
+      return renderCubeInputModal({
+        card: ctx.card,
+        locale: ctx.settings.locale,
+        faceColors: ctx.appearance.faceColors,
+        currentCubeState: ctx.getCurrentCubeState(),
+        onApplyState: ctx.onApplyImportedCubeState,
+        onClose: ctx.closeModal,
+      });
     case 'scrambleIo':
       renderScrambleIoModal(ctx);
       break;
@@ -394,19 +420,33 @@ function renderTutorialModal(ctx: ModalContext): void {
         <span>
           ${
             isVi
-              ? 'Muốn giải ngay trạng thái Scramble hiện tại trên khối 3D của bạn?'
-              : 'Want step-by-step live hints for your current scrambled 3D cube?'
+              ? 'Mới bắt đầu? Xem bảng ký hiệu xoay hoặc nhập khối Rubik thật của bạn để giải từng bước!'
+              : 'New to cubing? Check the notation legend or input your real cube to get step-by-step hints!'
           }
         </span>
-        <button type="button" class="btn btn-primary" style="height:32px;font-size:12px" data-action="open-live-hint">
-          💡 ${isVi ? 'Hướng dẫn giải khối hiện tại' : 'Live Hint for Current Cube'}
-        </button>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button type="button" class="btn" style="height:30px;font-size:12px" data-action="open-notation">
+            📖 ${isVi ? 'Bảng ký hiệu' : 'Notation Guide'}
+          </button>
+          <button type="button" class="btn" style="height:30px;font-size:12px" data-action="open-cube-input">
+            📷 ${isVi ? 'Nhập màu / Chụp 6 mặt' : 'Color / Scan 6 Faces'}
+          </button>
+          <button type="button" class="btn btn-primary" style="height:30px;font-size:12px" data-action="open-live-hint">
+            💡 ${isVi ? 'Gợi ý giải khối hiện tại' : 'Live Hint'}
+          </button>
+        </div>
       </div>
       ${cardsHtml}
     </div>
   `;
 
   bindClose(ctx);
+  ctx.card.querySelector('[data-action="open-notation"]')?.addEventListener('click', () => {
+    ctx.openModal('notation');
+  });
+  ctx.card.querySelector('[data-action="open-cube-input"]')?.addEventListener('click', () => {
+    ctx.openModal('cubeInput');
+  });
   ctx.card.querySelector('[data-action="open-live-hint"]')?.addEventListener('click', () => {
     ctx.closeModal();
     ctx.onOpenLiveHint();
@@ -433,6 +473,16 @@ function renderScrambleIoModal(ctx: ModalContext): void {
   ctx.card.innerHTML = `
     ${headerHtml(isVi ? 'Xuất / Nhập Scramble & Lưu Cloud' : 'Scramble Export / Import & Cloud Saves')}
     <div class="modal-body">
+      <div class="card-box">
+        <div class="setting-row">
+          <span class="setting-label">${isVi ? 'Nhập trạng thái Rubik thực tế' : 'Input Physical Cube State'}</span>
+          <button type="button" class="btn btn-primary" style="height:30px;font-size:12px" data-action="go-cube-input">
+            🎨 / 📷 ${isVi ? 'Chọn màu / Chụp 6 mặt' : 'Color Picker / Scan'}
+          </button>
+        </div>
+        <div class="setting-desc">${isVi ? 'Tô màu thủ công từng ô hoặc chụp camera 6 mặt khối Rubik ngoài đời của bạn để đưa vào giải ngay.' : 'Paint stickers manually or scan all 6 faces with your camera to solve your physical cube.'}</div>
+      </div>
+
       <div class="card-box">
         <span class="setting-label">${isVi ? 'Xuất Scramble hiện tại' : 'Export Current Scramble'}</span>
         <textarea class="text-area" readonly data-ref="export-box">${currentScramble || (isVi ? '(Chưa có scramble — bấm Scramble để tạo mới)' : '(No active scramble yet)')}</textarea>
@@ -472,6 +522,10 @@ function renderScrambleIoModal(ctx: ModalContext): void {
   `;
 
   bindClose(ctx);
+
+  ctx.card.querySelector('[data-action="go-cube-input"]')?.addEventListener('click', () => {
+    ctx.openModal('cubeInput');
+  });
 
   ctx.card.querySelector('[data-action="copy-scramble"]')?.addEventListener('click', () => {
     if (!currentScramble) return;
@@ -1119,6 +1173,8 @@ function renderMobileMenuModal(ctx: ModalContext): void {
     <div class="modal-body">
       <div class="menu-grid">
         <button type="button" class="btn btn-primary" data-act="live-hint">${ICONS.bulb} ${s.locale === 'vi' ? 'Gợi ý giải khối hiện tại' : 'Live Solve Hint'}</button>
+        <button type="button" class="btn btn-primary" data-go="cubeInput">${ICONS.scan} ${s.locale === 'vi' ? 'Nhập màu / Chụp 6 mặt' : 'Scan / Color Input'}</button>
+        <button type="button" class="btn" data-go="notation">${ICONS.help} ${s.locale === 'vi' ? 'Ký hiệu xoay' : 'Notation Guide'}</button>
         <button type="button" class="btn" data-go="tutorial">${ICONS.book} ${dict.tutorial}</button>
         <button type="button" class="btn" data-go="scrambleIo">${ICONS.cloud} ${dict.scrambleIo}</button>
         <button type="button" class="btn" data-go="customize">${ICONS.palette} ${dict.customize}</button>
