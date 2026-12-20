@@ -18,7 +18,8 @@ import type {
 import { getDict } from '../i18n/translations';
 import { formatComboLabel, type KeyCombo, type KeymapStore } from '../input/keymaps';
 import { renderMiniCube2D } from '../render/miniCube2D';
-import { BEGINNER_STEPS, getStepSolutionMoves } from '../tutorial/beginnerGuide';
+import { BEGINNER_STEPS } from '../tutorial/beginnerGuide';
+import type { CfopAlgorithm, CfopCategory } from '../tutorial/cfopAlgorithms';
 import type { TutorialSessionSnapshot } from '../tutorial/practiceSession';
 import { ICONS } from './icons';
 import { renderModalByKind, type AppSettings, type ModalKind } from './modals';
@@ -49,6 +50,8 @@ export interface UIHandlers {
   onImportScramble: (notation: string, animated: boolean) => void;
   onResumeSavedSlot: (slot: SavedScrambleSlot) => void;
   onStartTutorialStep: (stepIndex: number) => void;
+  onPracticeCfopAlgorithm: (alg: CfopAlgorithm) => void;
+  onRunCfopAlgorithm: (alg: CfopAlgorithm) => void;
   onTutorialDemoStep: () => void;
   onTutorialAutoPlay: () => void;
   onTutorialResetCase: () => void;
@@ -101,6 +104,8 @@ export class AppUI {
   private modalCleanup: (() => void) | null = null;
   private listeningBindId: BindableId | null = null;
   private keybindTab: 'moves' | 'doubles' | 'actions' = 'moves';
+  private cfopCategory: CfopCategory = 'pll';
+  private cfopSearch = '';
   private toastTimeout: number | null = null;
   private currentBasis: ViewBasis = { R: [1, 0, 0], U: [0, 1, 0], F: [0, 0, 1] };
 
@@ -457,8 +462,25 @@ export class AppUI {
     }
 
     const isVi = this.settings.locale === 'vi';
-    const step = BEGINNER_STEPS[state.stepIndex];
-    const moves = getStepSolutionMoves(step);
+    const isCustom = state.customMeta !== null;
+    const step = isCustom ? null : BEGINNER_STEPS[state.stepIndex];
+    const moves = state.moves;
+
+    const titleText = isCustom
+      ? isVi
+        ? state.customMeta!.titleVi
+        : state.customMeta!.titleEn
+      : isVi
+        ? step!.titleVi
+        : step!.titleEn;
+
+    const goalText = isCustom
+      ? isVi
+        ? state.customMeta!.goalVi
+        : state.customMeta!.goalEn
+      : isVi
+        ? step!.goalVi
+        : step!.goalEn;
 
     const tokensHtml = moves
       .map((m, idx) => {
@@ -481,7 +503,7 @@ export class AppUI {
 
     this.tutorialDockEl.innerHTML = `
       <div class="tutorial-dock-head">
-        <span class="tutorial-dock-title">${isVi ? step.titleVi : step.titleEn}</span>
+        <span class="tutorial-dock-title">${titleText}</span>
         <div style="display:flex;gap:4px">
           <button type="button" class="btn" style="height:26px;padding:0 7px;font-size:11px" data-tut="notation">📖 ${isVi ? 'Ký hiệu' : 'Notation'}</button>
           <button type="button" class="btn btn-icon" style="height:26px;width:26px" data-tut="exit">${ICONS.close}</button>
@@ -491,11 +513,9 @@ export class AppUI {
       <div class="setting-desc">${
         state.completed
           ? isVi
-            ? '🎉 Tuyệt vời! Bạn đã hoàn thành chính xác bước này!'
-            : '🎉 Awesome! You nailed this step!'
-          : isVi
-            ? step.goalVi
-            : step.goalEn
+            ? '🎉 Tuyệt vời! Bạn đã hoàn thành chính xác công thức này!'
+            : '🎉 Awesome! You nailed this algorithm!'
+          : goalText
       }</div>
       <div class="tutorial-tokens">${tokensHtml}</div>
       <div class="tutorial-dock-actions">
@@ -507,15 +527,18 @@ export class AppUI {
         }
         <button type="button" class="btn" style="height:30px;font-size:11.5px" data-tut="retry">${isVi ? 'Thử lại' : 'Retry'}</button>
         ${
-          state.stepIndex < BEGINNER_STEPS.length - 1
-            ? `<button type="button" class="btn btn-success" style="height:30px;font-size:11.5px" data-tut="next">${isVi ? 'Bước tiếp →' : 'Next →'}</button>`
-            : ''
+          isCustom
+            ? `<button type="button" class="btn" style="height:30px;font-size:11.5px" data-tut="cfop-list">📐 ${isVi ? 'Bảng CFOP' : 'CFOP Sheet'}</button>`
+            : state.stepIndex < BEGINNER_STEPS.length - 1
+              ? `<button type="button" class="btn btn-success" style="height:30px;font-size:11.5px" data-tut="next">${isVi ? 'Bước tiếp →' : 'Next →'}</button>`
+              : ''
         }
       </div>
     `;
 
     this.tutorialDockEl.classList.add('is-visible');
     this.tutorialDockEl.querySelector('[data-tut="notation"]')?.addEventListener('click', () => this.openModalKind('notation'));
+    this.tutorialDockEl.querySelector('[data-tut="cfop-list"]')?.addEventListener('click', () => this.openModalKind('cfop'));
     this.tutorialDockEl.querySelector('[data-tut="exit"]')?.addEventListener('click', () => this.handlers.onTutorialExit());
     this.tutorialDockEl.querySelector('[data-tut="undo"]')?.addEventListener('click', () => this.handlers.onUndo());
     this.tutorialDockEl.querySelector('[data-tut="step"]')?.addEventListener('click', () => this.handlers.onTutorialDemoStep());
@@ -923,6 +946,14 @@ export class AppUI {
       setKeybindTab: (t) => {
         this.keybindTab = t;
       },
+      cfopCategory: this.cfopCategory,
+      setCfopCategory: (c) => {
+        this.cfopCategory = c;
+      },
+      cfopSearch: this.cfopSearch,
+      setCfopSearch: (q) => {
+        this.cfopSearch = q;
+      },
       closeModal: () => this.closeModal(),
       openModal: (k) => this.openModalKind(k),
       rerender: () => {
@@ -939,6 +970,8 @@ export class AppUI {
       onImportScramble: this.handlers.onImportScramble,
       onResumeSavedSlot: this.handlers.onResumeSavedSlot,
       onStartTutorialStep: this.handlers.onStartTutorialStep,
+      onPracticeCfopAlgorithm: this.handlers.onPracticeCfopAlgorithm,
+      onRunCfopAlgorithm: this.handlers.onRunCfopAlgorithm,
       onOpenLiveHint: () => this.handlers.onToggleLiveHint(),
       onTryMove: (moveId) => this.handlers.onMoveInput(moveId),
       getCurrentCubeState: this.handlers.getCurrentCubeState,

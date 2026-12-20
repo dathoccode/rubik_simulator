@@ -24,7 +24,9 @@ import { getDict } from '../i18n/translations';
 import { formatComboLabel, type KeyCombo, type KeymapStore } from '../input/keymaps';
 import { DEFAULT_WCA_COLORS } from '../render/cubeScene';
 import { BEGINNER_STEPS } from '../tutorial/beginnerGuide';
+import type { CfopAlgorithm, CfopCategory } from '../tutorial/cfopAlgorithms';
 import type { CubeState } from '../core/cubeState';
+import { renderCfopModal } from './cfopModal';
 import { renderCubeInputModal } from './cubeInputModal';
 import { ICONS } from './icons';
 import { renderNotationModal } from './notationModal';
@@ -33,6 +35,7 @@ export type ModalKind =
   | 'none'
   | 'settings'
   | 'tutorial'
+  | 'cfop'
   | 'notation'
   | 'cubeInput'
   | 'scrambleIo'
@@ -70,6 +73,10 @@ export interface ModalContext {
   setListeningBindId: (id: BindableId | null) => void;
   keybindTab: 'moves' | 'doubles' | 'actions';
   setKeybindTab: (t: 'moves' | 'doubles' | 'actions') => void;
+  cfopCategory: CfopCategory;
+  setCfopCategory: (c: CfopCategory) => void;
+  cfopSearch: string;
+  setCfopSearch: (q: string) => void;
   closeModal: () => void;
   openModal: (kind: ModalKind) => void;
   rerender: () => void;
@@ -83,6 +90,8 @@ export interface ModalContext {
   onImportScramble: (notation: string, animated: boolean) => void;
   onResumeSavedSlot: (slot: SavedScrambleSlot) => void;
   onStartTutorialStep: (stepIndex: number) => void;
+  onPracticeCfopAlgorithm: (alg: CfopAlgorithm) => void;
+  onRunCfopAlgorithm: (alg: CfopAlgorithm) => void;
   onOpenLiveHint: () => void;
   onTryMove: (moveId: MoveId) => void;
   getCurrentCubeState: () => CubeState;
@@ -130,6 +139,26 @@ export function renderModalByKind(kind: ModalKind, ctx: ModalContext): (() => vo
       break;
     case 'tutorial':
       renderTutorialModal(ctx);
+      break;
+    case 'cfop':
+      renderCfopModal({
+        card: ctx.card,
+        locale: ctx.settings.locale,
+        activeCategory: ctx.cfopCategory,
+        searchQuery: ctx.cfopSearch,
+        onCategoryChange: (cat) => {
+          ctx.setCfopCategory(cat);
+          ctx.rerender();
+        },
+        onSearchChange: (q) => {
+          ctx.setCfopSearch(q);
+          ctx.rerender();
+        },
+        onPracticeAlgorithm: ctx.onPracticeCfopAlgorithm,
+        onRunAlgorithm: ctx.onRunCfopAlgorithm,
+        onOpenNotation: () => ctx.openModal('notation'),
+        onClose: ctx.closeModal,
+      });
       break;
     case 'notation':
       renderNotationModal({
@@ -428,6 +457,9 @@ function renderTutorialModal(ctx: ModalContext): void {
           <button type="button" class="btn" style="height:30px;font-size:12px" data-action="open-notation">
             📖 ${isVi ? 'Bảng ký hiệu' : 'Notation Guide'}
           </button>
+          <button type="button" class="btn" style="height:30px;font-size:12px" data-action="open-cfop">
+            📐 ${isVi ? 'F2L / OLL / PLL' : 'CFOP Sheet'}
+          </button>
           <button type="button" class="btn" style="height:30px;font-size:12px" data-action="open-cube-input">
             📷 ${isVi ? 'Nhập màu / Chụp 6 mặt' : 'Color / Scan 6 Faces'}
           </button>
@@ -443,6 +475,9 @@ function renderTutorialModal(ctx: ModalContext): void {
   bindClose(ctx);
   ctx.card.querySelector('[data-action="open-notation"]')?.addEventListener('click', () => {
     ctx.openModal('notation');
+  });
+  ctx.card.querySelector('[data-action="open-cfop"]')?.addEventListener('click', () => {
+    ctx.openModal('cfop');
   });
   ctx.card.querySelector('[data-action="open-cube-input"]')?.addEventListener('click', () => {
     ctx.openModal('cubeInput');
@@ -1177,8 +1212,9 @@ function renderMobileMenuModal(ctx: ModalContext): void {
         <div class="menu-grid">
           <button type="button" class="btn btn-primary" data-act="live-hint">${ICONS.bulb} ${isVi ? 'Gợi ý giải khối hiện tại' : 'Live Solve Hint'}</button>
           <button type="button" class="btn btn-primary" data-go="cubeInput">${ICONS.scan} ${isVi ? 'Nhập màu / Chụp 6 mặt' : 'Color / Scan 6 Faces'}</button>
-          <button type="button" class="btn" data-go="notation">${ICONS.help} ${isVi ? 'Giải thích ký hiệu' : 'Notation Guide'}</button>
+          <button type="button" class="btn" data-go="cfop">📐 ${isVi ? 'Bảng F2L • OLL • PLL' : 'CFOP (F2L/OLL/PLL)'}</button>
           <button type="button" class="btn" data-go="tutorial">${ICONS.book} ${dict.tutorial}</button>
+          <button type="button" class="btn" data-go="notation">${ICONS.help} ${isVi ? 'Giải thích ký hiệu' : 'Notation Guide'}</button>
         </div>
       </div>
 

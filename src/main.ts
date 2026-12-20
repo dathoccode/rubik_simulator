@@ -14,6 +14,11 @@ import { KeymapStore } from './input/keymaps';
 import { CubePointerInteraction } from './render/cubeInteraction';
 import { CubeScene, DEFAULT_WCA_COLORS } from './render/cubeScene';
 import { BEGINNER_STEPS, getStepSetupMoves } from './tutorial/beginnerGuide';
+import {
+  getCfopMoves,
+  getCfopSetupMoves,
+  type CfopAlgorithm,
+} from './tutorial/cfopAlgorithms';
 import { TutorialPracticeSession } from './tutorial/practiceSession';
 import { AppUI, type LiveHintDockState } from './ui/appUI';
 import type { AppSettings } from './ui/modals';
@@ -128,8 +133,9 @@ function bootstrap(): void {
   let keyboard!: KeyboardHandler;
   let wasSolvedBeforeMove = true;
 
-  // Interactive 7-step tutorial session state (supports strict wrong-move lock & Undo/Redo sync)
+  // Interactive 7-step tutorial & CFOP practice session state
   const tutorialSession = new TutorialPracticeSession();
+  let activeCfopPracticeAlg: CfopAlgorithm | null = null;
   let tutorialAutoTimer: number | null = null;
 
   // Live guided solver state for current scramble
@@ -488,6 +494,7 @@ function bootstrap(): void {
     stopLiveHint();
     stopTutorialAuto();
     if (matchmaking.isActive()) matchmaking.leaveMatch();
+    activeCfopPracticeAlg = null;
 
     const step = BEGINNER_STEPS[stepIndex];
     const setupMoves = getStepSetupMoves(step);
@@ -505,6 +512,50 @@ function bootstrap(): void {
     ui.updateStatsDisplay(0, 0, 0);
 
     ui.updateTutorialDock(tutorialSession.start(stepIndex));
+  };
+
+  const startCfopPractice = (alg: CfopAlgorithm): void => {
+    if (scene.isSmashed()) return;
+    stopLiveHint();
+    stopTutorialAuto();
+    if (matchmaking.isActive()) matchmaking.leaveMatch();
+    activeCfopPracticeAlg = alg;
+
+    moveQueue.cancelAll();
+    cubeState.reset();
+    // Standard CFOP orientation: Yellow on Top (U), White on Bottom (D)
+    cubeState.applyMoves(parseNotation('x2'));
+    cubeState.applyMoves(getCfopSetupMoves(alg));
+    scene.syncFromState(cubeState);
+    scene.cameraController.resetView();
+    scene.renderNow();
+
+    wasSolvedBeforeMove = false;
+    timer.reset();
+    ui.updateScrambleBanner();
+    ui.updateStatsDisplay(0, 0, 0);
+
+    ui.updateTutorialDock(
+      tutorialSession.startCustom({
+        id: alg.id,
+        titleVi: `📐 ${alg.name} — ${alg.nicknameVi}`,
+        titleEn: `📐 ${alg.name} — ${alg.nicknameEn}`,
+        goalVi: alg.tipVi,
+        goalEn: alg.tipEn,
+        moves: getCfopMoves(alg),
+      }),
+    );
+  };
+
+  const runCfopAlgorithm = (alg: CfopAlgorithm): void => {
+    if (scene.isSmashed()) return;
+    stopTutorial();
+    const moves = getCfopMoves(alg);
+    for (const m of moves) {
+      moveQueue.enqueue(m, 'user');
+    }
+    audio.playTurnClick(false);
+    scene.renderNow();
   };
 
   const runOneTutorialDemoStep = (): void => {
@@ -662,9 +713,14 @@ function bootstrap(): void {
     },
     onResumeSavedSlot: handleResumeSavedSlot,
     onStartTutorialStep: startTutorialStep,
+    onPracticeCfopAlgorithm: startCfopPractice,
+    onRunCfopAlgorithm: runCfopAlgorithm,
     onTutorialDemoStep: runOneTutorialDemoStep,
     onTutorialAutoPlay: toggleTutorialAutoPlay,
-    onTutorialResetCase: () => startTutorialStep(tutorialSession.getSnapshot().stepIndex),
+    onTutorialResetCase: () => {
+      if (activeCfopPracticeAlg) startCfopPractice(activeCfopPracticeAlg);
+      else startTutorialStep(tutorialSession.getSnapshot().stepIndex);
+    },
     onTutorialExit: stopTutorial,
     onClearHistory: () => {
       timer.clearRecords();
