@@ -1,6 +1,7 @@
 import './styles/main.css';
 import { CloudService } from './cloud/cloudService';
 import { MatchmakingManager } from './cloud/matchmaking';
+import { CheckpointStore, type CubeCheckpoint } from './core/checkpoints';
 import { CubeState, generateScramble } from './core/cubeState';
 import { computeLiveSolveHint } from './core/liveHint';
 import { AdaptiveMoveQueue, type MoveSource } from './core/moveQueue';
@@ -122,6 +123,7 @@ function bootstrap(): void {
   const cubeState = new CubeState();
   const timer = new SpeedcubeTimer();
   const smashPenalty = new SmashPenaltyTracker();
+  const checkpoints = new CheckpointStore();
   const keymap = new KeymapStore(settings.keyPreset);
   const audio = new AudioHaptics();
   audio.setSoundEnabled(settings.soundEnabled);
@@ -633,7 +635,53 @@ function bootstrap(): void {
     }
   };
 
-  ui = new AppUI(root, settings, appearance, keymap, timer, cloud, matchmaking, {
+  const handleCreateCheckpoint = (name: string): CubeCheckpoint | null => {
+    if (scene.isSmashed()) return null;
+    moveQueue.flushAll();
+    const cp = checkpoints.create(cubeState, {
+      name,
+      scrambleNotation: timer.getCurrentScramble(),
+      elapsedMs: timer.getElapsedMs(),
+      movesCount: timer.getTurnCount(),
+    });
+    audio.playTurnClick(true);
+    return cp;
+  };
+
+  const handleRestoreCheckpoint = (cp: CubeCheckpoint): void => {
+    if (scene.isSmashed()) return;
+    stopTutorial();
+    if (matchmaking.isActive()) matchmaking.leaveMatch();
+
+    moveQueue.cancelAll();
+    const restored = checkpoints.toCubeState(cp);
+    cubeState.cubies = restored.cubies;
+    scene.syncFromState(cubeState);
+    scene.renderNow();
+
+    wasSolvedBeforeMove = cubeState.isSolved();
+    if (cp.scrambleNotation) {
+      timer.resumeFromSaved(cp.scrambleNotation, cp.elapsedMs, cp.movesCount);
+    } else if (wasSolvedBeforeMove) {
+      timer.reset();
+    } else {
+      timer.resumeFromSaved(
+        settings.locale === 'vi' ? `(Checkpoint: ${cp.name})` : `(Checkpoint: ${cp.name})`,
+        cp.elapsedMs,
+        cp.movesCount,
+      );
+    }
+
+    ui.updateScrambleBanner();
+    ui.updateStatsDisplay(timer.getElapsedMs(), timer.getTurnCount(), timer.getTps());
+    audio.playTurnClick(false);
+
+    if (liveHintState.active) {
+      refreshLiveHint();
+    }
+  };
+
+  ui = new AppUI(root, settings, appearance, keymap, timer, cloud, matchmaking, checkpoints, {
     onMoveInput: (moveId) => handleLogicalUserMove(moveId, false),
     onScramble: handleScramble,
     onReset: handleReset,
@@ -753,6 +801,8 @@ function bootstrap(): void {
         refreshLiveHint();
       }
     },
+    onCreateCheckpoint: handleCreateCheckpoint,
+    onRestoreCheckpoint: handleRestoreCheckpoint,
   });
 
   scene = new CubeScene(ui.canvasHost, cubeState, {

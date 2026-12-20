@@ -25,8 +25,10 @@ import { formatComboLabel, type KeyCombo, type KeymapStore } from '../input/keym
 import { DEFAULT_WCA_COLORS } from '../render/cubeScene';
 import { BEGINNER_STEPS } from '../tutorial/beginnerGuide';
 import type { CfopAlgorithm, CfopCategory } from '../tutorial/cfopAlgorithms';
+import type { CheckpointStore, CubeCheckpoint } from '../core/checkpoints';
 import type { CubeState } from '../core/cubeState';
 import { renderCfopModal } from './cfopModal';
+import { renderCheckpointModal } from './checkpointModal';
 import { renderCubeInputModal } from './cubeInputModal';
 import { ICONS } from './icons';
 import { renderNotationModal } from './notationModal';
@@ -36,6 +38,7 @@ export type ModalKind =
   | 'settings'
   | 'tutorial'
   | 'cfop'
+  | 'checkpoints'
   | 'notation'
   | 'cubeInput'
   | 'scrambleIo'
@@ -68,6 +71,8 @@ export interface ModalContext {
   timer: SpeedcubeTimer;
   cloud: CloudService;
   matchmaking: MatchmakingManager;
+  checkpoints: CheckpointStore;
+  activeCheckpointId: string | null;
   getMoveHistory: () => readonly MoveId[];
   listeningBindId: BindableId | null;
   setListeningBindId: (id: BindableId | null) => void;
@@ -98,6 +103,11 @@ export interface ModalContext {
   onTryMove: (moveId: MoveId) => void;
   getCurrentCubeState: () => CubeState;
   onApplyImportedCubeState: (state: CubeState, openLiveHint: boolean) => void;
+  onCreateCheckpoint: (name: string) => CubeCheckpoint | null;
+  onRestoreCheckpoint: (cp: CubeCheckpoint, closeModal: boolean) => void;
+  onRenameCheckpoint: (id: string, name: string) => void;
+  onDeleteCheckpoint: (id: string) => void;
+  onClearAllCheckpoints: () => void;
   onClearHistory: () => void;
 }
 
@@ -164,6 +174,22 @@ export function renderModalByKind(kind: ModalKind, ctx: ModalContext): (() => vo
         onPracticeAlgorithm: ctx.onPracticeCfopAlgorithm,
         onRunAlgorithm: ctx.onRunCfopAlgorithm,
         onOpenNotation: () => ctx.openModal('notation'),
+        onClose: ctx.closeModal,
+      });
+      break;
+    case 'checkpoints':
+      renderCheckpointModal({
+        card: ctx.card,
+        locale: ctx.settings.locale,
+        store: ctx.checkpoints,
+        faceColors: ctx.appearance.faceColors,
+        activeCheckpointId: ctx.activeCheckpointId,
+        onCreateCheckpoint: ctx.onCreateCheckpoint,
+        onRestoreCheckpoint: ctx.onRestoreCheckpoint,
+        onRenameCheckpoint: ctx.onRenameCheckpoint,
+        onDeleteCheckpoint: ctx.onDeleteCheckpoint,
+        onClearAllCheckpoints: ctx.onClearAllCheckpoints,
+        onRerender: ctx.rerender,
         onClose: ctx.closeModal,
       });
       break;
@@ -1228,6 +1254,7 @@ function renderMobileMenuModal(ctx: ModalContext): void {
       <div class="setting-group">
         <span class="setting-label">${isVi ? 'Tiện ích & Cá nhân' : 'Tools & Profile'}</span>
         <div class="menu-grid">
+          <button type="button" class="btn btn-primary" data-go="checkpoints">🚩 ${isVi ? `Checkpoint (${ctx.checkpoints.list().length})` : `Checkpoints (${ctx.checkpoints.list().length})`}</button>
           <button type="button" class="btn" data-go="scrambleIo">${ICONS.cloud} ${dict.scrambleIo}</button>
           <button type="button" class="btn" data-go="customize">${ICONS.palette} ${dict.customize}</button>
           <button type="button" class="btn" data-go="history">${ICONS.trophy} ${dict.history}</button>

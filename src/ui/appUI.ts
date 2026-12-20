@@ -1,5 +1,6 @@
 import type { CloudService } from '../cloud/cloudService';
 import type { MatchSessionState, MatchmakingManager } from '../cloud/matchmaking';
+import type { CheckpointStore, CubeCheckpoint } from '../core/checkpoints';
 import type { CubeState } from '../core/cubeState';
 import type { LiveHintResult } from '../core/liveHint';
 import { getRankTier } from '../core/rank';
@@ -67,6 +68,8 @@ export interface UIHandlers {
   getMoveHistory: () => readonly MoveId[];
   getCurrentCubeState: () => CubeState;
   onApplyImportedCubeState: (state: CubeState, openLiveHint: boolean) => void;
+  onCreateCheckpoint: (name: string) => CubeCheckpoint | null;
+  onRestoreCheckpoint: (cp: CubeCheckpoint) => void;
 }
 
 export type TutorialDockState = TutorialSessionSnapshot;
@@ -104,6 +107,7 @@ export class AppUI {
   private timer: SpeedcubeTimer;
   private cloud: CloudService;
   private matchmaking: MatchmakingManager;
+  private checkpoints: CheckpointStore;
   private handlers: UIHandlers;
 
   private activeTab: KeypadTab = 'faces';
@@ -114,6 +118,7 @@ export class AppUI {
   private cfopCategory: CfopCategory = 'pll';
   private cfopSearch = '';
   private pinnedAlgId: string | null = null;
+  private activeCheckpointId: string | null = null;
   private toastTimeout: number | null = null;
   private currentBasis: ViewBasis = { R: [1, 0, 0], U: [0, 1, 0], F: [0, 0, 1] };
 
@@ -140,6 +145,7 @@ export class AppUI {
   private matchHudEl!: HTMLElement;
   private tutorialDockEl!: HTMLElement;
   private pinnedAlgCardEl!: HTMLElement;
+  private checkpointQuickPillEl!: HTMLElement;
   private modalBackdropEl!: HTMLElement;
   private modalCardEl!: HTMLElement;
 
@@ -151,6 +157,7 @@ export class AppUI {
     timer: SpeedcubeTimer,
     cloud: CloudService,
     matchmaking: MatchmakingManager,
+    checkpoints: CheckpointStore,
     handlers: UIHandlers,
   ) {
     this.root = root;
@@ -160,6 +167,7 @@ export class AppUI {
     this.timer = timer;
     this.cloud = cloud;
     this.matchmaking = matchmaking;
+    this.checkpoints = checkpoints;
     this.handlers = handlers;
 
     this.canvasHost = document.createElement('div');
@@ -170,6 +178,7 @@ export class AppUI {
     this.applyBackgroundAppearance(appearance);
     this.renderKeypadButtons();
     this.renderPinnedAlgCard();
+    this.renderCheckpointQuickPill();
     this.updateCameraBadge();
     this.updateDesktopHint();
     this.updateProfileBadge(cloud.getProfile());
@@ -238,6 +247,45 @@ export class AppUI {
       ?.addEventListener('click', () => this.setPinnedAlgId(null));
   }
 
+  private setActiveCheckpointId(id: string | null): void {
+    this.activeCheckpointId = id;
+    this.renderCheckpointQuickPill();
+  }
+
+  private renderCheckpointQuickPill(): void {
+    const cp = this.activeCheckpointId ? this.checkpoints.getById(this.activeCheckpointId) : null;
+    if (!cp) {
+      this.activeCheckpointId = null;
+      this.checkpointQuickPillEl.classList.remove('is-visible');
+      this.checkpointQuickPillEl.innerHTML = '';
+      return;
+    }
+
+    const isVi = this.settings.locale === 'vi';
+    this.checkpointQuickPillEl.innerHTML = `
+      <span class="checkpoint-quick-name" title="${cp.name}">🚩 ${cp.name}</span>
+      <button type="button" class="btn btn-primary" style="height:24px;padding:0 8px;font-size:11px;border-radius:999px" data-cpq="restore">
+        ↩ ${isVi ? 'Reset CP' : 'Reset CP'}
+      </button>
+      <button type="button" class="btn btn-icon" style="height:24px;width:24px;font-size:11px;border-radius:999px" data-cpq="list" title="${isVi ? 'Quản lý Checkpoint' : 'Manage Checkpoints'}">📋</button>
+      <button type="button" class="btn btn-icon" style="height:24px;width:24px;border-radius:999px" data-cpq="hide" title="${isVi ? 'Ẩn nút nhanh' : 'Hide pill'}">${ICONS.close}</button>
+    `;
+
+    this.checkpointQuickPillEl.classList.add('is-visible');
+    this.checkpointQuickPillEl
+      .querySelector('[data-cpq="restore"]')
+      ?.addEventListener('click', () => {
+        const latest = this.checkpoints.getById(cp.id);
+        if (latest) this.handlers.onRestoreCheckpoint(latest);
+      });
+    this.checkpointQuickPillEl
+      .querySelector('[data-cpq="list"]')
+      ?.addEventListener('click', () => this.openModalKind('checkpoints'));
+    this.checkpointQuickPillEl
+      .querySelector('[data-cpq="hide"]')
+      ?.addEventListener('click', () => this.setActiveCheckpointId(null));
+  }
+
   public isModalOpen(): boolean {
     return this.openModal !== 'none';
   }
@@ -280,6 +328,7 @@ export class AppUI {
     if (localeChanged || themeChanged) {
       this.refreshStaticLabels();
       this.renderPinnedAlgCard();
+      this.renderCheckpointQuickPill();
     }
     if (presetChanged || localeChanged) {
       this.renderKeypadButtons();
@@ -793,6 +842,10 @@ export class AppUI {
     this.pinnedAlgCardEl.className = 'pinned-alg-card';
     stage.appendChild(this.pinnedAlgCardEl);
 
+    this.checkpointQuickPillEl = document.createElement('div');
+    this.checkpointQuickPillEl.className = 'checkpoint-quick-pill';
+    stage.appendChild(this.checkpointQuickPillEl);
+
     this.smashOverlayEl = document.createElement('div');
     this.smashOverlayEl.className = 'smash-overlay';
     stage.appendChild(this.smashOverlayEl);
@@ -1015,6 +1068,8 @@ export class AppUI {
       timer: this.timer,
       cloud: this.cloud,
       matchmaking: this.matchmaking,
+      checkpoints: this.checkpoints,
+      activeCheckpointId: this.activeCheckpointId,
       getMoveHistory: this.handlers.getMoveHistory,
       listeningBindId: this.listeningBindId,
       setListeningBindId: (id) => {
@@ -1058,6 +1113,28 @@ export class AppUI {
       onTryMove: (moveId) => this.handlers.onMoveInput(moveId),
       getCurrentCubeState: this.handlers.getCurrentCubeState,
       onApplyImportedCubeState: this.handlers.onApplyImportedCubeState,
+      onCreateCheckpoint: (name) => {
+        const created = this.handlers.onCreateCheckpoint(name);
+        if (created) this.setActiveCheckpointId(created.id);
+        return created;
+      },
+      onRestoreCheckpoint: (cp, shouldClose) => {
+        this.setActiveCheckpointId(cp.id);
+        if (shouldClose) this.closeModal();
+        this.handlers.onRestoreCheckpoint(cp);
+      },
+      onRenameCheckpoint: (id, name) => {
+        this.checkpoints.rename(id, name);
+        this.renderCheckpointQuickPill();
+      },
+      onDeleteCheckpoint: (id) => {
+        this.checkpoints.remove(id);
+        if (this.activeCheckpointId === id) this.setActiveCheckpointId(null);
+      },
+      onClearAllCheckpoints: () => {
+        this.checkpoints.clearAll();
+        this.setActiveCheckpointId(null);
+      },
       onClearHistory: this.handlers.onClearHistory,
     });
     if (typeof cleanup === 'function') {
