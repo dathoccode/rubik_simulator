@@ -19,10 +19,17 @@ import { getDict } from '../i18n/translations';
 import { formatComboLabel, type KeyCombo, type KeymapStore } from '../input/keymaps';
 import { renderMiniCube2D } from '../render/miniCube2D';
 import { BEGINNER_STEPS } from '../tutorial/beginnerGuide';
-import type { CfopAlgorithm, CfopCategory } from '../tutorial/cfopAlgorithms';
+import {
+  CFOP_ALGORITHMS,
+  type CfopAlgorithm,
+  type CfopCategory,
+} from '../tutorial/cfopAlgorithms';
 import type { TutorialSessionSnapshot } from '../tutorial/practiceSession';
+import { buildTopLayerSvg } from './cfopModal';
 import { ICONS } from './icons';
 import { renderModalByKind, type AppSettings, type ModalKind } from './modals';
+
+const PINNED_CFOP_STORAGE_KEY = 'cubezero.pinned_cfop.v1';
 
 export type KeypadTab = 'faces' | 'wide' | 'sliceRot';
 
@@ -106,6 +113,7 @@ export class AppUI {
   private keybindTab: 'moves' | 'doubles' | 'actions' = 'moves';
   private cfopCategory: CfopCategory = 'pll';
   private cfopSearch = '';
+  private pinnedAlgId: string | null = null;
   private toastTimeout: number | null = null;
   private currentBasis: ViewBasis = { R: [1, 0, 0], U: [0, 1, 0], F: [0, 0, 1] };
 
@@ -131,6 +139,7 @@ export class AppUI {
   private solvedToastEl!: HTMLElement;
   private matchHudEl!: HTMLElement;
   private tutorialDockEl!: HTMLElement;
+  private pinnedAlgCardEl!: HTMLElement;
   private modalBackdropEl!: HTMLElement;
   private modalCardEl!: HTMLElement;
 
@@ -155,14 +164,78 @@ export class AppUI {
 
     this.canvasHost = document.createElement('div');
     this.canvasHost.className = 'canvas-host';
+    this.pinnedAlgId = this.loadPinnedAlgId();
 
     this.buildShell();
     this.applyBackgroundAppearance(appearance);
     this.renderKeypadButtons();
+    this.renderPinnedAlgCard();
     this.updateCameraBadge();
     this.updateDesktopHint();
     this.updateProfileBadge(cloud.getProfile());
     this.updateStatsDisplay(0, 0, 0);
+  }
+
+  private loadPinnedAlgId(): string | null {
+    try {
+      const id = localStorage.getItem(PINNED_CFOP_STORAGE_KEY);
+      if (id && CFOP_ALGORITHMS.some((a) => a.id === id)) return id;
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  private setPinnedAlgId(id: string | null): void {
+    this.pinnedAlgId = id;
+    try {
+      if (id) localStorage.setItem(PINNED_CFOP_STORAGE_KEY, id);
+      else localStorage.removeItem(PINNED_CFOP_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+    this.renderPinnedAlgCard();
+  }
+
+  private renderPinnedAlgCard(): void {
+    const alg = this.pinnedAlgId ? CFOP_ALGORITHMS.find((a) => a.id === this.pinnedAlgId) : null;
+    if (!alg) {
+      this.pinnedAlgCardEl.classList.remove('is-visible');
+      this.pinnedAlgCardEl.innerHTML = '';
+      return;
+    }
+
+    const isVi = this.settings.locale === 'vi';
+    const svg = buildTopLayerSvg(alg);
+    this.pinnedAlgCardEl.innerHTML = `
+      ${svg ? `<div class="pinned-alg-diagram">${svg}</div>` : ''}
+      <div class="pinned-alg-body">
+        <div class="pinned-alg-head">
+          <span class="pinned-alg-title">📌 ${alg.name}</span>
+          <div class="pinned-alg-actions">
+            <button type="button" class="btn btn-icon" style="height:24px;width:24px;font-size:11px" data-pin-act="practice" title="${isVi ? 'Thực hành 3D' : 'Practice 3D'}">▶</button>
+            <button type="button" class="btn btn-icon" style="height:24px;width:24px;font-size:11px" data-pin-act="run" title="${isVi ? 'Chạy thử' : 'Run'}">⚡</button>
+            <button type="button" class="btn btn-icon" style="height:24px;width:24px;font-size:11px" data-pin-act="list" title="${isVi ? 'Đổi công thức' : 'CFOP Sheet'}">📐</button>
+            <button type="button" class="btn btn-icon" style="height:24px;width:24px" data-pin-act="unpin" title="${isVi ? 'Bỏ ghim' : 'Unpin'}">${ICONS.close}</button>
+          </div>
+        </div>
+        <div class="pinned-alg-formula">${alg.algorithm}</div>
+      </div>
+    `;
+
+    this.pinnedAlgCardEl.classList.add('is-visible');
+    this.pinnedAlgCardEl
+      .querySelector('[data-pin-act="practice"]')
+      ?.addEventListener('click', () => this.handlers.onPracticeCfopAlgorithm(alg));
+    this.pinnedAlgCardEl
+      .querySelector('[data-pin-act="run"]')
+      ?.addEventListener('click', () => this.handlers.onRunCfopAlgorithm(alg));
+    this.pinnedAlgCardEl
+      .querySelector('[data-pin-act="list"]')
+      ?.addEventListener('click', () => this.openModalKind('cfop'));
+    this.pinnedAlgCardEl
+      .querySelector('[data-pin-act="unpin"]')
+      ?.addEventListener('click', () => this.setPinnedAlgId(null));
   }
 
   public isModalOpen(): boolean {
@@ -206,6 +279,7 @@ export class AppUI {
 
     if (localeChanged || themeChanged) {
       this.refreshStaticLabels();
+      this.renderPinnedAlgCard();
     }
     if (presetChanged || localeChanged) {
       this.renderKeypadButtons();
@@ -715,6 +789,10 @@ export class AppUI {
     this.tutorialDockEl.className = 'tutorial-dock';
     stage.appendChild(this.tutorialDockEl);
 
+    this.pinnedAlgCardEl = document.createElement('div');
+    this.pinnedAlgCardEl.className = 'pinned-alg-card';
+    stage.appendChild(this.pinnedAlgCardEl);
+
     this.smashOverlayEl = document.createElement('div');
     this.smashOverlayEl.className = 'smash-overlay';
     stage.appendChild(this.smashOverlayEl);
@@ -953,6 +1031,10 @@ export class AppUI {
       cfopSearch: this.cfopSearch,
       setCfopSearch: (q) => {
         this.cfopSearch = q;
+      },
+      pinnedAlgId: this.pinnedAlgId,
+      onTogglePinAlgorithm: (alg) => {
+        this.setPinnedAlgId(this.pinnedAlgId === alg.id ? null : alg.id);
       },
       closeModal: () => this.closeModal(),
       openModal: (k) => this.openModalKind(k),

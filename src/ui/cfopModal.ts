@@ -15,8 +15,10 @@ export interface CfopModalOptions {
   locale: Locale;
   activeCategory: CfopCategory;
   searchQuery: string;
+  pinnedAlgId: string | null;
   onCategoryChange: (cat: CfopCategory) => void;
   onSearchChange: (q: string) => void;
+  onTogglePinAlgorithm: (alg: CfopAlgorithm) => void;
   onPracticeAlgorithm: (alg: CfopAlgorithm) => void;
   onRunAlgorithm: (alg: CfopAlgorithm) => void;
   onOpenNotation: () => void;
@@ -29,7 +31,7 @@ const diagramCache = new Map<string, string>();
  * Auto-generates an exact 2D SpeedCubeDB-style top-layer SVG recognition diagram
  * directly from the mathematical inverse setup state of an OLL or PLL algorithm!
  */
-function buildTopLayerSvg(alg: CfopAlgorithm): string {
+export function buildTopLayerSvg(alg: CfopAlgorithm): string {
   if (alg.diagramMode === 'none') return '';
   const cached = diagramCache.get(alg.id);
   if (cached) return cached;
@@ -138,8 +140,9 @@ export function renderCfopModal(opts: CfopModalOptions): void {
             ${items
               .map((alg) => {
                 const svg = buildTopLayerSvg(alg);
+                const isPinned = opts.pinnedAlgId === alg.id;
                 return `
-              <div class="cfop-card">
+              <div class="cfop-card ${isPinned ? 'is-pinned' : ''}">
                 ${svg ? `<div class="cfop-diagram-wrap">${svg}</div>` : ''}
                 <div class="cfop-card-main">
                   <div class="cfop-card-head">
@@ -153,6 +156,9 @@ export function renderCfopModal(opts: CfopModalOptions): void {
                   <div class="cfop-card-actions">
                     <button type="button" class="btn btn-primary" style="height:28px;font-size:11.5px" data-cfop-practice="${alg.id}">
                       ▶ ${isVi ? 'Thực hành 3D' : 'Practice 3D'}
+                    </button>
+                    <button type="button" class="btn ${isPinned ? 'is-active' : ''}" style="height:28px;font-size:11.5px" data-cfop-pin="${alg.id}">
+                      📌 ${isPinned ? (isVi ? 'Đang ghim' : 'Pinned') : isVi ? 'Ghim' : 'Pin'}
                     </button>
                     <button type="button" class="btn" style="height:28px;font-size:11.5px" data-cfop-run="${alg.id}">
                       ⚡ ${isVi ? 'Chạy thử' : 'Run'}
@@ -226,6 +232,14 @@ export function renderCfopModal(opts: CfopModalOptions): void {
   }
 
   const byId = new Map(CFOP_ALGORITHMS.map((a) => [a.id, a]));
+
+  opts.card.querySelectorAll<HTMLButtonElement>('[data-cfop-pin]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const alg = byId.get(btn.dataset.cfopPin!);
+      if (!alg) return;
+      opts.onTogglePinAlgorithm(alg);
+    });
+  });
 
   opts.card.querySelectorAll<HTMLButtonElement>('[data-cfop-practice]').forEach((btn) => {
     btn.addEventListener('click', () => {

@@ -1604,6 +1604,103 @@ html[data-theme='light'] .btn-danger {
   border: 1px solid var(--border);
 }
 
+.cfop-card.is-pinned {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+/* ---------- Floating Pinned Formula Card on 3D Stage ---------- */
+.pinned-alg-card {
+  position: absolute;
+  right: 12px;
+  top: 44px;
+  width: min(300px, calc(100% - 24px));
+  display: none;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--accent);
+  backdrop-filter: blur(12px);
+  box-shadow: var(--shadow-lg);
+  z-index: 14;
+}
+
+.pinned-alg-card.is-visible {
+  display: flex;
+}
+
+.pinned-alg-diagram {
+  flex: 0 0 auto;
+  padding: 3px;
+  border-radius: 8px;
+  background: #0f172a;
+  border: 1px solid var(--border-strong);
+  display: grid;
+  place-items: center;
+}
+
+.pinned-alg-diagram .cfop-diagram {
+  width: 46px;
+  height: 46px;
+}
+
+.pinned-alg-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pinned-alg-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.pinned-alg-title {
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--accent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pinned-alg-formula {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--text);
+  line-height: 1.35;
+  word-break: break-word;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.pinned-alg-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+@media (max-width: 820px) {
+  .pinned-alg-card {
+    top: 8px;
+    right: 8px;
+    width: min(260px, calc(100% - 16px));
+    padding: 7px 9px;
+    gap: 8px;
+  }
+  .pinned-alg-diagram .cfop-diagram {
+    width: 38px;
+    height: 38px;
+  }
+}
+
 .cfop-diagram-wrap {
   flex: 0 0 auto;
   padding: 4px;

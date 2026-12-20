@@ -77,6 +77,8 @@ export interface ModalContext {
   setCfopCategory: (c: CfopCategory) => void;
   cfopSearch: string;
   setCfopSearch: (q: string) => void;
+  pinnedAlgId: string | null;
+  onTogglePinAlgorithm: (alg: CfopAlgorithm) => void;
   closeModal: () => void;
   openModal: (kind: ModalKind) => void;
   rerender: () => void;
@@ -146,12 +148,17 @@ export function renderModalByKind(kind: ModalKind, ctx: ModalContext): (() => vo
         locale: ctx.settings.locale,
         activeCategory: ctx.cfopCategory,
         searchQuery: ctx.cfopSearch,
+        pinnedAlgId: ctx.pinnedAlgId,
         onCategoryChange: (cat) => {
           ctx.setCfopCategory(cat);
           ctx.rerender();
         },
         onSearchChange: (q) => {
           ctx.setCfopSearch(q);
+          ctx.rerender();
+        },
+        onTogglePinAlgorithm: (alg) => {
+          ctx.onTogglePinAlgorithm(alg);
           ctx.rerender();
         },
         onPracticeAlgorithm: ctx.onPracticeCfopAlgorithm,
