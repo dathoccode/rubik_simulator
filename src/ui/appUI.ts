@@ -119,7 +119,6 @@ export class AppUI {
   private redoBtn!: HTMLButtonElement;
   private smashBtn!: HTMLButtonElement;
   private hintBtn!: HTMLButtonElement;
-  private keypadToggleBtn!: HTMLButtonElement;
   private rankBadgeEl!: HTMLElement;
   private keypadDockEl!: HTMLElement;
   private keypadGridEl!: HTMLElement;
@@ -169,7 +168,7 @@ export class AppUI {
     this.runModalCleanup();
     this.openModal = kind;
     this.listeningBindId = null;
-    this.renderModalContent();
+    this.renderModalContent(false);
     this.modalBackdropEl.classList.add('is-open');
   }
 
@@ -209,12 +208,11 @@ export class AppUI {
     }
 
     this.keypadDockEl.classList.toggle('is-hidden', !this.settings.keypadVisible);
-    this.keypadToggleBtn.classList.toggle('is-active', this.settings.keypadVisible);
     this.desktopHintEl.style.display = this.settings.keypadVisible ? 'none' : '';
     this.updateCameraBadge();
 
     if (this.openModal !== 'none') {
-      this.renderModalContent();
+      this.renderModalContent(true);
     }
   }
 
@@ -353,7 +351,7 @@ export class AppUI {
     this.rankBadgeEl.style.color = tier.color;
     this.rankBadgeEl.style.background = tier.bg;
     if (this.openModal === 'online' || this.openModal === 'account') {
-      this.renderModalContent();
+      this.renderModalContent(true);
     }
   }
 
@@ -656,18 +654,9 @@ export class AppUI {
           ${ICONS.swords}<span class="rank-mini-pill" data-ref="rank-badge"></span>
         </button>
         <button type="button" class="btn btn-icon desktop-only-btn" data-action="toggle-live-hint" title="Gợi ý giải bước hiện tại">${ICONS.bulb}</button>
-        <button type="button" class="btn btn-icon desktop-only-btn" data-action="open-cube-input" title="Nhập màu / Chụp 6 mặt Rubik">${ICONS.scan}</button>
-        <button type="button" class="btn btn-icon desktop-only-btn" data-action="open-notation" title="Giải thích ký hiệu xoay">${ICONS.help}</button>
-        <button type="button" class="btn btn-icon desktop-only-btn" data-action="open-tutorial" title="Tutorial">${ICONS.book}</button>
-        <button type="button" class="btn btn-icon desktop-only-btn" data-action="open-scramble-io" title="Scramble & Cloud">${ICONS.cloud}</button>
-        <button type="button" class="btn btn-icon desktop-only-btn" data-action="open-customize" title="Customize">${ICONS.palette}</button>
-        <button type="button" class="btn btn-icon desktop-only-btn" data-action="toggle-keypad" title="Keypad">${ICONS.keypad}</button>
-        <button type="button" class="btn btn-icon desktop-only-btn" data-action="open-history" title="Stats">${ICONS.trophy}</button>
-        <button type="button" class="btn btn-icon desktop-only-btn" data-action="open-settings" title="Settings">${ICONS.settings}</button>
-        <button type="button" class="btn btn-icon desktop-only-btn" data-action="open-account" title="Account">${ICONS.user}</button>
-        <button type="button" class="btn btn-icon desktop-only-btn" data-action="toggle-theme" title="Theme"></button>
-        <button type="button" class="btn lang-pill desktop-only-btn" data-action="toggle-lang">VI</button>
-        <button type="button" class="btn btn-icon mobile-only-btn" data-action="open-mobile-menu" title="Menu">${ICONS.menu}</button>
+        <button type="button" class="btn" data-action="open-more-menu" title="Khác">
+          ${ICONS.more}<span class="btn-label-desktop" data-i18n="more"></span>
+        </button>
       </div>
     `;
     this.root.appendChild(topbar);
@@ -755,7 +744,6 @@ export class AppUI {
     this.redoBtn = topbar.querySelector('[data-action="redo"]')!;
     this.smashBtn = topbar.querySelector('[data-action="smash"]')!;
     this.hintBtn = topbar.querySelector('[data-action="toggle-live-hint"]')!;
-    this.keypadToggleBtn = topbar.querySelector('[data-action="toggle-keypad"]')!;
     this.rankBadgeEl = topbar.querySelector('[data-ref="rank-badge"]')!;
     this.keypadGridEl = this.keypadDockEl.querySelector('[data-ref="keypad-grid"]')!;
 
@@ -785,25 +773,7 @@ export class AppUI {
     this.hintBtn.addEventListener('click', () => this.handlers.onToggleLiveHint());
 
     topbar.querySelector('[data-action="open-online"]')?.addEventListener('click', () => this.openModalKind('online'));
-    topbar.querySelector('[data-action="open-cube-input"]')?.addEventListener('click', () => this.openModalKind('cubeInput'));
-    topbar.querySelector('[data-action="open-notation"]')?.addEventListener('click', () => this.openModalKind('notation'));
-    topbar.querySelector('[data-action="open-tutorial"]')?.addEventListener('click', () => this.openModalKind('tutorial'));
-    topbar.querySelector('[data-action="open-scramble-io"]')?.addEventListener('click', () => this.openModalKind('scrambleIo'));
-    topbar.querySelector('[data-action="open-customize"]')?.addEventListener('click', () => this.openModalKind('customize'));
-    topbar.querySelector('[data-action="open-history"]')?.addEventListener('click', () => this.openModalKind('history'));
-    topbar.querySelector('[data-action="open-settings"]')?.addEventListener('click', () => this.openModalKind('settings'));
-    topbar.querySelector('[data-action="open-account"]')?.addEventListener('click', () => this.openModalKind('account'));
-    topbar.querySelector('[data-action="open-mobile-menu"]')?.addEventListener('click', () => this.openModalKind('mobileMenu'));
-
-    this.keypadToggleBtn.addEventListener('click', () => {
-      this.handlers.onSettingsChange({ keypadVisible: !this.settings.keypadVisible });
-    });
-    topbar.querySelector('[data-action="toggle-theme"]')?.addEventListener('click', () => {
-      this.handlers.onSettingsChange({ theme: this.settings.theme === 'dark' ? 'light' : 'dark' });
-    });
-    topbar.querySelector('[data-action="toggle-lang"]')?.addEventListener('click', () => {
-      this.handlers.onSettingsChange({ locale: this.settings.locale === 'vi' ? 'en' : 'vi' });
-    });
+    topbar.querySelector('[data-action="open-more-menu"]')?.addEventListener('click', () => this.openModalKind('mobileMenu'));
 
     this.keypadDockEl.querySelectorAll<HTMLButtonElement>('.tab-btn').forEach((btn) => {
       btn.addEventListener('pointerdown', (e) => {
@@ -829,7 +799,6 @@ export class AppUI {
 
     this.refreshStaticLabels();
     this.keypadDockEl.classList.toggle('is-hidden', !this.settings.keypadVisible);
-    this.keypadToggleBtn.classList.toggle('is-active', this.settings.keypadVisible);
     this.desktopHintEl.style.display = this.settings.keypadVisible ? 'none' : '';
   }
 
@@ -888,7 +857,6 @@ export class AppUI {
 
     this.undoBtn.title = `${dict.undo} (Ctrl+Z)`;
     this.redoBtn.title = `${dict.redo} (Ctrl+Y)`;
-    this.keypadToggleBtn.title = dict.keypadToggle;
     this.updateScrambleBanner();
     this.updateCameraBadge();
   }
@@ -931,7 +899,11 @@ export class AppUI {
     }
   }
 
-  private renderModalContent(): void {
+  private renderModalContent(preserveScroll = false): void {
+    const prevScrollTop = preserveScroll
+      ? (this.modalCardEl.querySelector<HTMLElement>('.modal-body')?.scrollTop ?? 0)
+      : 0;
+
     this.runModalCleanup();
     const cleanup = renderModalByKind(this.openModal, {
       card: this.modalCardEl,
@@ -955,7 +927,7 @@ export class AppUI {
       openModal: (k) => this.openModalKind(k),
       rerender: () => {
         this.renderKeypadButtons();
-        this.renderModalContent();
+        this.renderModalContent(true);
       },
       onSettingsChange: this.handlers.onSettingsChange,
       onAppearanceChange: this.handlers.onAppearanceChange,
@@ -975,6 +947,13 @@ export class AppUI {
     });
     if (typeof cleanup === 'function') {
       this.modalCleanup = cleanup;
+    }
+
+    if (preserveScroll && prevScrollTop > 0) {
+      const nextBody = this.modalCardEl.querySelector<HTMLElement>('.modal-body');
+      if (nextBody) {
+        nextBody.scrollTop = prevScrollTop;
+      }
     }
   }
 }

@@ -19,6 +19,7 @@ export interface Dictionary {
   settings: string;
   themeToggle: string;
   menu: string;
+  more: string;
   movesLabel: string;
   tpsLabel: string;
   pbLabel: string;
@@ -88,7 +89,8 @@ const VI: Dictionary = {
   history: 'Kỷ lục',
   settings: 'Cài đặt',
   themeToggle: 'Giao diện Sáng/Tối',
-  menu: 'Menu',
+  menu: 'Khác',
+  more: 'Khác',
   movesLabel: 'Bước',
   tpsLabel: 'TPS',
   pbLabel: 'PB',
@@ -158,7 +160,8 @@ const EN: Dictionary = {
   history: 'Stats',
   settings: 'Settings',
   themeToggle: 'Light/Dark Theme',
-  menu: 'Menu',
+  menu: 'More',
+  more: 'More',
   movesLabel: 'Moves',
   tpsLabel: 'TPS',
   pbLabel: 'PB',

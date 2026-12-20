@@ -1162,29 +1162,44 @@ function renderHistoryModal(ctx: ModalContext): void {
 }
 
 /* ============================================================================
- * 8. MOBILE OVERFLOW MENU MODAL (Keeps 390px topbar super clean & zero-overflow!)
+ * 8. MORE MENU MODAL ("Khác" — unified overflow menu for Desktop & Mobile)
  * ============================================================================ */
 function renderMobileMenuModal(ctx: ModalContext): void {
   const dict = getDict(ctx.settings.locale);
   const s = ctx.settings;
+  const isVi = s.locale === 'vi';
 
   ctx.card.innerHTML = `
-    ${headerHtml(dict.menu)}
+    ${headerHtml(dict.more)}
     <div class="modal-body">
-      <div class="menu-grid">
-        <button type="button" class="btn btn-primary" data-act="live-hint">${ICONS.bulb} ${s.locale === 'vi' ? 'Gợi ý giải khối hiện tại' : 'Live Solve Hint'}</button>
-        <button type="button" class="btn btn-primary" data-go="cubeInput">${ICONS.scan} ${s.locale === 'vi' ? 'Nhập màu / Chụp 6 mặt' : 'Scan / Color Input'}</button>
-        <button type="button" class="btn" data-go="notation">${ICONS.help} ${s.locale === 'vi' ? 'Ký hiệu xoay' : 'Notation Guide'}</button>
-        <button type="button" class="btn" data-go="tutorial">${ICONS.book} ${dict.tutorial}</button>
-        <button type="button" class="btn" data-go="scrambleIo">${ICONS.cloud} ${dict.scrambleIo}</button>
-        <button type="button" class="btn" data-go="customize">${ICONS.palette} ${dict.customize}</button>
-        <button type="button" class="btn" data-go="online">${ICONS.swords} ${dict.online}</button>
-        <button type="button" class="btn" data-go="history">${ICONS.trophy} ${dict.history}</button>
-        <button type="button" class="btn" data-go="settings">${ICONS.settings} ${dict.settings}</button>
-        <button type="button" class="btn" data-go="account">${ICONS.user} ${dict.account}</button>
-        <button type="button" class="btn" data-act="toggle-keypad">${ICONS.keypad} ${dict.keypadToggle}: ${s.keypadVisible ? 'ON' : 'OFF'}</button>
-        <button type="button" class="btn" data-act="toggle-theme">${s.theme === 'dark' ? ICONS.sun : ICONS.moon} ${dict.themeToggle}</button>
-        <button type="button" class="btn" data-act="toggle-lang">🌐 ${s.locale.toUpperCase()}</button>
+      <div class="setting-group">
+        <span class="setting-label">${isVi ? 'Giải & Học Rubik' : 'Solve & Learn'}</span>
+        <div class="menu-grid">
+          <button type="button" class="btn btn-primary" data-act="live-hint">${ICONS.bulb} ${isVi ? 'Gợi ý giải khối hiện tại' : 'Live Solve Hint'}</button>
+          <button type="button" class="btn btn-primary" data-go="cubeInput">${ICONS.scan} ${isVi ? 'Nhập màu / Chụp 6 mặt' : 'Color / Scan 6 Faces'}</button>
+          <button type="button" class="btn" data-go="notation">${ICONS.help} ${isVi ? 'Giải thích ký hiệu' : 'Notation Guide'}</button>
+          <button type="button" class="btn" data-go="tutorial">${ICONS.book} ${dict.tutorial}</button>
+        </div>
+      </div>
+
+      <div class="setting-group">
+        <span class="setting-label">${isVi ? 'Tiện ích & Cá nhân' : 'Tools & Profile'}</span>
+        <div class="menu-grid">
+          <button type="button" class="btn" data-go="scrambleIo">${ICONS.cloud} ${dict.scrambleIo}</button>
+          <button type="button" class="btn" data-go="customize">${ICONS.palette} ${dict.customize}</button>
+          <button type="button" class="btn" data-go="history">${ICONS.trophy} ${dict.history}</button>
+          <button type="button" class="btn" data-go="account">${ICONS.user} ${dict.account}</button>
+        </div>
+      </div>
+
+      <div class="setting-group">
+        <span class="setting-label">${isVi ? 'Cài đặt & Chuyển nhanh' : 'Settings & Quick Toggles'}</span>
+        <div class="menu-grid">
+          <button type="button" class="btn" data-go="settings">${ICONS.settings} ${dict.settings}</button>
+          <button type="button" class="btn ${s.keypadVisible ? 'is-active' : ''}" data-act="toggle-keypad">${ICONS.keypad} ${dict.keypadToggle}: ${s.keypadVisible ? 'ON' : 'OFF'}</button>
+          <button type="button" class="btn" data-act="toggle-theme">${s.theme === 'dark' ? ICONS.sun : ICONS.moon} ${dict.themeToggle}</button>
+          <button type="button" class="btn" data-act="toggle-lang">🌐 ${isVi ? 'Ngôn ngữ' : 'Language'}: ${s.locale.toUpperCase()}</button>
+        </div>
       </div>
     </div>
   `;
