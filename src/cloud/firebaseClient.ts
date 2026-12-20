@@ -1,7 +1,7 @@
 import { getApps, initializeApp, type FirebaseApp, type FirebaseOptions } from 'firebase/app';
 import { getAuth, type Auth } from 'firebase/auth';
 import { getDatabase, type Database } from 'firebase/database';
-import { getFirestore, type Firestore } from 'firebase/firestore';
+import { getFirestore, initializeFirestore, type Firestore } from 'firebase/firestore';
 
 export interface FirebaseRuntimeConfig {
   apiKey: string;
@@ -91,7 +91,12 @@ export function getFirebaseServices(): FirebaseServices | null {
 
   const app = getApps().length > 0 ? getApps()[0] : initializeApp(options);
   const auth = getAuth(app);
-  const db = getFirestore(app);
+  let db: Firestore;
+  try {
+    db = initializeFirestore(app, { experimentalAutoDetectLongPolling: true });
+  } catch {
+    db = getFirestore(app);
+  }
   const rtdb = cfg.databaseURL ? getDatabase(app) : null;
 
   cachedServices = { app, auth, db, rtdb };

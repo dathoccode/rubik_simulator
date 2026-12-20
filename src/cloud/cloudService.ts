@@ -49,6 +49,10 @@ function mapAuthError(err: unknown): string {
       return 'Chưa bật đăng nhập Email/Password trong Firebase Console.';
     case 'auth/network-request-failed':
       return 'Lỗi kết nối mạng. Vui lòng kiểm tra internet.';
+    case 'unavailable':
+      return 'Không kết nối được Firestore. Hãy kiểm tra đã tạo Firestore Database (default), tắt AdBlock/VPN hoặc tải lại trang.';
+    case 'permission-denied':
+      return 'Bị từ chối quyền Firestore. Hãy kiểm tra đã Publish Firestore Rules.';
     default:
       return err instanceof Error ? err.message : 'Đã có lỗi xảy ra.';
   }
