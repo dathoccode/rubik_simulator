@@ -19,7 +19,7 @@ import {
   setDoc,
   updateDoc,
   writeBatch,
-} from 'firebase/firestore';
+} from 'firebase/firestore/lite';
 import type { MoveId, SavedScrambleSlot, SolveRecord, UserProfile } from '../core/types';
 import type { StoredOverrides } from '../input/keymaps';
 import { getFirebaseServices } from './firebaseClient';
@@ -49,8 +49,10 @@ function mapAuthError(err: unknown): string {
       return 'Chưa bật đăng nhập Email/Password trong Firebase Console.';
     case 'auth/network-request-failed':
       return 'Lỗi kết nối mạng. Vui lòng kiểm tra internet.';
+    case 'not-found':
+      return 'Chưa tạo Firestore Database (default) trong Firebase Console.';
     case 'unavailable':
-      return 'Không kết nối được Firestore. Hãy kiểm tra đã tạo Firestore Database (default), tắt AdBlock/VPN hoặc tải lại trang.';
+      return 'Không kết nối được Firestore. Hãy kiểm tra kết nối mạng hoặc thử tải lại trang.';
     case 'permission-denied':
       return 'Bị từ chối quyền Firestore. Hãy kiểm tra đã Publish Firestore Rules.';
     default:
