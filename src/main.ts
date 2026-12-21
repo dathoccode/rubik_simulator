@@ -862,6 +862,10 @@ function bootstrap(): void {
     },
     onCreateCheckpoint: handleCreateCheckpoint,
     onRestoreCheckpoint: handleRestoreCheckpoint,
+    onRealTimerBeep: (kind) => {
+      if (kind === 'ready') audio.playTurnClick(true);
+      else audio.playSolvedChime();
+    },
   });
 
   scene = new CubeScene(ui.canvasHost, cubeState, {

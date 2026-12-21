@@ -100,6 +100,7 @@ export interface ModalContext {
   onPracticeCfopAlgorithm: (alg: CfopAlgorithm) => void;
   onRunCfopAlgorithm: (alg: CfopAlgorithm) => void;
   onOpenLiveHint: () => void;
+  onOpenRealTimer: () => void;
   onTryMove: (moveId: MoveId) => void;
   getCurrentCubeState: () => CubeState;
   onApplyImportedCubeState: (state: CubeState, openLiveHint: boolean) => void;
@@ -1243,6 +1244,7 @@ function renderMobileMenuModal(ctx: ModalContext): void {
       <div class="setting-group">
         <span class="setting-label">${isVi ? 'Giải & Học Rubik' : 'Solve & Learn'}</span>
         <div class="menu-grid">
+          <button type="button" class="btn btn-primary" data-act="real-timer">${ICONS.stopwatch} ${isVi ? 'Timer giải Rubik thật' : 'Real Cube Timer'}</button>
           <button type="button" class="btn btn-primary" data-act="live-hint">${ICONS.bulb} ${isVi ? 'Gợi ý giải khối hiện tại' : 'Live Solve Hint'}</button>
           <button type="button" class="btn btn-primary" data-go="cubeInput">${ICONS.scan} ${isVi ? 'Nhập màu / Chụp 6 mặt' : 'Color / Scan 6 Faces'}</button>
           <button type="button" class="btn" data-go="cfop">📐 ${isVi ? 'Bảng F2L • OLL • PLL' : 'CFOP (F2L/OLL/PLL)'}</button>
@@ -1277,6 +1279,10 @@ function renderMobileMenuModal(ctx: ModalContext): void {
   bindClose(ctx);
   ctx.card.querySelectorAll<HTMLButtonElement>('[data-go]').forEach((btn) => {
     btn.addEventListener('click', () => ctx.openModal(btn.dataset.go as ModalKind));
+  });
+  ctx.card.querySelector('[data-act="real-timer"]')?.addEventListener('click', () => {
+    ctx.closeModal();
+    ctx.onOpenRealTimer();
   });
   ctx.card.querySelector('[data-act="live-hint"]')?.addEventListener('click', () => {
     ctx.closeModal();

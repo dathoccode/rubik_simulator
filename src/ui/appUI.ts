@@ -29,6 +29,7 @@ import type { TutorialSessionSnapshot } from '../tutorial/practiceSession';
 import { buildTopLayerSvg } from './cfopModal';
 import { ICONS } from './icons';
 import { renderModalByKind, type AppSettings, type ModalKind } from './modals';
+import { RealTimerOverlay } from './realTimerOverlay';
 
 const PINNED_CFOP_STORAGE_KEY = 'cubezero.pinned_cfop.v1';
 
@@ -70,6 +71,7 @@ export interface UIHandlers {
   onApplyImportedCubeState: (state: CubeState, openLiveHint: boolean) => void;
   onCreateCheckpoint: (name: string) => CubeCheckpoint | null;
   onRestoreCheckpoint: (cp: CubeCheckpoint) => void;
+  onRealTimerBeep?: (kind: 'ready' | 'stop') => void;
 }
 
 export type TutorialDockState = TutorialSessionSnapshot;
@@ -159,6 +161,7 @@ export class AppUI {
   private checkpointQuickPillEl!: HTMLElement;
   private modalBackdropEl!: HTMLElement;
   private modalCardEl!: HTMLElement;
+  private realTimerOverlay!: RealTimerOverlay;
 
   constructor(
     root: HTMLElement,
@@ -298,7 +301,12 @@ export class AppUI {
   }
 
   public isModalOpen(): boolean {
-    return this.openModal !== 'none';
+    return this.openModal !== 'none' || Boolean(this.realTimerOverlay?.isOpen());
+  }
+
+  public openRealTimer(): void {
+    this.closeModal();
+    this.realTimerOverlay.show();
   }
 
   public openModalKind(kind: ModalKind): void {
@@ -340,6 +348,7 @@ export class AppUI {
       this.refreshStaticLabels();
       this.renderPinnedAlgCard();
       this.renderCheckpointQuickPill();
+      this.realTimerOverlay.setLocale(this.settings.locale);
     }
     if (presetChanged || localeChanged) {
       this.renderKeypadButtons();
@@ -848,6 +857,9 @@ export class AppUI {
         <span class="stat-chip"><span data-i18n="movesLabel"></span><strong data-ref="moves">0</strong></span>
         <span class="stat-chip"><span data-i18n="tpsLabel"></span><strong data-ref="tps">0.0</strong></span>
         <span class="stat-chip"><span data-i18n="pbLabel"></span><strong data-ref="pb">--</strong></span>
+        <button type="button" class="btn mobile-only-btn real-timer-pill-btn" data-action="open-real-timer" title="Timer giải Rubik thật">
+          ${ICONS.stopwatch}<span data-ref="real-timer-pill-label">${this.settings.locale === 'vi' ? 'Timer thật' : 'Real Timer'}</span>
+        </button>
       </div>
       <div class="scramble-line is-hint" data-ref="scramble-line"></div>
     `;
@@ -932,6 +944,12 @@ export class AppUI {
     this.modalBackdropEl.appendChild(this.modalCardEl);
     this.root.appendChild(this.modalBackdropEl);
 
+    // 6. Full-screen Real Cube Timer Overlay (for solving a physical Rubik's Cube)
+    this.realTimerOverlay = new RealTimerOverlay(this.root, this.settings.locale, {
+      onReadyBeep: () => this.handlers.onRealTimerBeep?.('ready'),
+      onStopBeep: () => this.handlers.onRealTimerBeep?.('stop'),
+    });
+
     // Cache refs
     this.timerEl = hud.querySelector('[data-ref="timer"]')!;
     this.movesValEl = hud.querySelector('[data-ref="moves"]')!;
@@ -974,6 +992,7 @@ export class AppUI {
 
     topbar.querySelector('[data-action="open-online"]')?.addEventListener('click', () => this.openModalKind('online'));
     topbar.querySelector('[data-action="open-more-menu"]')?.addEventListener('click', () => this.openModalKind('mobileMenu'));
+    hud.querySelector('[data-action="open-real-timer"]')?.addEventListener('click', () => this.openRealTimer());
 
     this.keypadDockEl.querySelectorAll<HTMLButtonElement>('.tab-btn').forEach((btn) => {
       btn.addEventListener('pointerdown', (e) => {
@@ -1065,6 +1084,10 @@ export class AppUI {
         this.settings.locale === 'vi'
           ? 'Lưu Checkpoint tạm thời ngay'
           : 'Save Quick Temp Checkpoint';
+    }
+    const realTimerLabel = this.root.querySelector<HTMLElement>('[data-ref="real-timer-pill-label"]');
+    if (realTimerLabel) {
+      realTimerLabel.textContent = this.settings.locale === 'vi' ? 'Timer thật' : 'Real Timer';
     }
     for (const arrow of STAGE_DIRECTION_ARROWS) {
       const arrowBtn = this.root.querySelector<HTMLButtonElement>(
@@ -1174,6 +1197,7 @@ export class AppUI {
       onPracticeCfopAlgorithm: this.handlers.onPracticeCfopAlgorithm,
       onRunCfopAlgorithm: this.handlers.onRunCfopAlgorithm,
       onOpenLiveHint: () => this.handlers.onToggleLiveHint(),
+      onOpenRealTimer: () => this.openRealTimer(),
       onTryMove: (moveId) => this.handlers.onMoveInput(moveId),
       getCurrentCubeState: this.handlers.getCurrentCubeState,
       onApplyImportedCubeState: this.handlers.onApplyImportedCubeState,
