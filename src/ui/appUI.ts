@@ -58,7 +58,7 @@ export interface UIHandlers {
   onImportScramble: (notation: string, animated: boolean) => void;
   onResumeSavedSlot: (slot: SavedScrambleSlot) => void;
   onStartTutorialStep: (stepIndex: number) => void;
-  onPracticeCfopAlgorithm: (alg: CfopAlgorithm) => void;
+  onPracticeCfopAlgorithm: (alg: CfopAlgorithm, autoRun?: boolean) => void;
   onRunCfopAlgorithm: (alg: CfopAlgorithm) => void;
   onTutorialDemoStep: () => void;
   onTutorialAutoPlay: () => void;
@@ -84,10 +84,21 @@ export interface LiveHintDockState {
 const TAB_MOVES: Record<KeypadTab, readonly MoveId[]> = {
   faces: ['R', 'U', 'F', 'L', 'D', 'B', "R'", "U'", "F'", "L'", "D'", "B'"],
   wide: ['r', 'u', 'f', 'l', 'd', 'b', "r'", "u'", "f'", "l'", "d'", "b'"],
-  sliceRot: ['M', "M'", 'E', "E'", 'S', "S'", 'x', "x'", 'y', "y'", 'z', "z'"],
+  sliceRot: ['M', "M'", 'E', "E'", 'S', "S'", 'z', "z'", 'r', "r'", 'u', "u'"],
 };
 
-const QUICK_ROT_MOVES: readonly MoveId[] = ['y', "y'", 'x', "x'"];
+const STAGE_DIRECTION_ARROWS: readonly {
+  move: MoveId;
+  cls: string;
+  symbol: string;
+  titleVi: string;
+  titleEn: string;
+}[] = [
+  { move: 'x', cls: 'stage-nav-up', symbol: '▲', titleVi: 'Xoay khối lên (x / ↑)', titleEn: 'Rotate cube up (x / ↑)' },
+  { move: "x'", cls: 'stage-nav-down', symbol: '▼', titleVi: "Xoay khối xuống (x' / ↓)", titleEn: "Rotate cube down (x' / ↓)" },
+  { move: 'y', cls: 'stage-nav-left', symbol: '◀', titleVi: 'Xoay khối sang trái (y / ←)', titleEn: 'Rotate cube left (y / ←)' },
+  { move: "y'", cls: 'stage-nav-right', symbol: '▶', titleVi: "Xoay khối sang phải (y' / →)", titleEn: "Rotate cube right (y' / →)" },
+];
 
 function basisAxisColor(vec: readonly [number, number, number], colors: Record<FaceColor, string>): string {
   if (vec[1] === 1) return colors.W;
@@ -235,10 +246,10 @@ export class AppUI {
     this.pinnedAlgCardEl.classList.add('is-visible');
     this.pinnedAlgCardEl
       .querySelector('[data-pin-act="practice"]')
-      ?.addEventListener('click', () => this.handlers.onPracticeCfopAlgorithm(alg));
+      ?.addEventListener('click', () => this.handlers.onPracticeCfopAlgorithm(alg, false));
     this.pinnedAlgCardEl
       .querySelector('[data-pin-act="run"]')
-      ?.addEventListener('click', () => this.handlers.onRunCfopAlgorithm(alg));
+      ?.addEventListener('click', () => this.handlers.onPracticeCfopAlgorithm(alg, true));
     this.pinnedAlgCardEl
       .querySelector('[data-pin-act="list"]')
       ?.addEventListener('click', () => this.openModalKind('cfop'));
@@ -336,6 +347,7 @@ export class AppUI {
     }
 
     this.keypadDockEl.classList.toggle('is-hidden', !this.settings.keypadVisible);
+    this.root.classList.toggle('keypad-open', this.settings.keypadVisible);
     this.desktopHintEl.style.display = this.settings.keypadVisible ? 'none' : '';
     this.updateCameraBadge();
 
@@ -577,7 +589,7 @@ export class AppUI {
     this.tutorialDockEl.classList.add('is-shake');
   }
 
-  public updateTutorialDock(state: TutorialDockState): void {
+  public updateTutorialDock(state: TutorialDockState, hasSavedSolve = false): void {
     this.tutorialDockEl.classList.toggle('is-locked', state.active && state.lockedWrongMove);
     if (!state.active) {
       this.tutorialDockEl.classList.remove('is-visible', 'is-locked');
@@ -614,6 +626,16 @@ export class AppUI {
       })
       .join('');
 
+    const savedNotice = hasSavedSolve
+      ? `<div class="status-banner is-info" data-ref="saved-solve-banner" style="padding:5px 8px;font-size:11px">
+          💾 ${
+            isVi
+              ? 'Đã tạm lưu scramble & thời gian hiện tại — bấm ✕ để quay lại giải tiếp.'
+              : 'Current scramble & timer saved — press ✕ to resume your solve.'
+          }
+        </div>`
+      : '';
+
     const lockedNotice = state.lockedWrongMove
       ? `<div class="status-banner is-error">
           ${
@@ -629,9 +651,18 @@ export class AppUI {
         <span class="tutorial-dock-title">${titleText}</span>
         <div style="display:flex;gap:4px">
           <button type="button" class="btn" style="height:26px;padding:0 7px;font-size:11px" data-tut="notation">📖 ${isVi ? 'Ký hiệu' : 'Notation'}</button>
-          <button type="button" class="btn btn-icon" style="height:26px;width:26px" data-tut="exit">${ICONS.close}</button>
+          <button type="button" class="btn btn-icon" style="height:26px;width:26px" data-tut="exit" title="${
+            hasSavedSolve
+              ? isVi
+                ? 'Thoát & quay lại trạng thái đang giải'
+                : 'Exit & restore active solve'
+              : isVi
+                ? 'Đóng'
+                : 'Close'
+          }">${ICONS.close}</button>
         </div>
       </div>
+      ${savedNotice}
       ${lockedNotice}
       <div class="setting-desc">${
         state.completed
@@ -743,7 +774,7 @@ export class AppUI {
   }
 
   public flashMoveButton(moveId: MoveId): void {
-    const btn = this.keypadDockEl.querySelector<HTMLElement>(`[data-move="${CSS.escape(moveId)}"]`);
+    const btn = this.root.querySelector<HTMLElement>(`[data-move="${CSS.escape(moveId)}"]`);
     if (!btn) return;
     btn.classList.add('is-pressed');
     window.setTimeout(() => btn.classList.remove('is-pressed'), 95);
@@ -791,6 +822,7 @@ export class AppUI {
         </button>
         <button type="button" class="btn btn-icon" data-action="undo" title="Undo">${ICONS.undo}</button>
         <button type="button" class="btn btn-icon desktop-only-btn" data-action="redo" title="Redo">${ICONS.redo}</button>
+        <button type="button" class="btn btn-icon" data-action="quick-checkpoint" title="Lưu nhanh Checkpoint tạm">${ICONS.flag}</button>
         <button type="button" class="btn btn-danger" data-action="smash" title="Smash">
           ${ICONS.smash}<span class="btn-label-desktop" data-i18n="smash"></span>
         </button>
@@ -862,6 +894,19 @@ export class AppUI {
     this.cameraBadgeEl.className = 'camera-badge';
     stage.appendChild(this.cameraBadgeEl);
 
+    // 4 directional navigation arrows around the 3D stage (replacing x/x'/y/y' buttons)
+    for (const arrow of STAGE_DIRECTION_ARROWS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `stage-nav-arrow ${arrow.cls}`;
+      btn.dataset.move = arrow.move;
+      btn.dataset.navArrow = arrow.move;
+      btn.textContent = arrow.symbol;
+      btn.title = this.settings.locale === 'vi' ? arrow.titleVi : arrow.titleEn;
+      this.attachInstantMovePointer(btn, arrow.move);
+      stage.appendChild(btn);
+    }
+
     this.root.appendChild(stage);
 
     // 4. Virtual Keypad Dock
@@ -869,12 +914,11 @@ export class AppUI {
     this.keypadDockEl.className = 'keypad-dock';
     this.keypadDockEl.innerHTML = `
       <div class="keypad-tabs">
-        <div class="tab-group" role="tablist">
-          <button type="button" class="tab-btn is-active" data-tab="faces" data-i18n="tabFaces"></button>
-          <button type="button" class="tab-btn" data-tab="wide" data-i18n="tabWide"></button>
-          <button type="button" class="tab-btn" data-tab="sliceRot" data-i18n="tabSliceRot"></button>
+        <div class="tab-group" role="tablist" style="width:100%;justify-content:space-between">
+          <button type="button" class="tab-btn is-active" style="flex:1" data-tab="faces" data-i18n="tabFaces"></button>
+          <button type="button" class="tab-btn" style="flex:1" data-tab="wide" data-i18n="tabWide"></button>
+          <button type="button" class="tab-btn" style="flex:1" data-tab="sliceRot" data-i18n="tabSliceRot"></button>
         </div>
-        <div class="quick-rot-strip" data-ref="quick-rot"></div>
       </div>
       <div class="keypad-grid" data-ref="keypad-grid"></div>
     `;
@@ -901,17 +945,6 @@ export class AppUI {
     this.rankBadgeEl = topbar.querySelector('[data-ref="rank-badge"]')!;
     this.keypadGridEl = this.keypadDockEl.querySelector('[data-ref="keypad-grid"]')!;
 
-    const quickRotHost = this.keypadDockEl.querySelector('[data-ref="quick-rot"]')!;
-    for (const moveId of QUICK_ROT_MOVES) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'mini-move-btn';
-      btn.dataset.move = moveId;
-      btn.textContent = moveId;
-      this.attachInstantMovePointer(btn, moveId);
-      quickRotHost.appendChild(btn);
-    }
-
     // Bind Topbar & Overlay Events
     topbar.querySelector('[data-action="scramble"]')?.addEventListener('click', () => {
       this.hideSolvedToast();
@@ -923,6 +956,19 @@ export class AppUI {
     });
     this.undoBtn.addEventListener('click', () => this.handlers.onUndo());
     this.redoBtn.addEventListener('click', () => this.handlers.onRedo());
+    topbar.querySelector('[data-action="quick-checkpoint"]')?.addEventListener('click', (e) => {
+      const btn = e.currentTarget as HTMLButtonElement;
+      const isVi = this.settings.locale === 'vi';
+      const label = isVi
+        ? `Checkpoint tạm #${this.checkpoints.list().length + 1}`
+        : `Temp CP #${this.checkpoints.list().length + 1}`;
+      const created = this.handlers.onCreateCheckpoint(label);
+      if (created) {
+        this.setActiveCheckpointId(created.id);
+        btn.classList.add('is-active');
+        window.setTimeout(() => btn.classList.remove('is-active'), 450);
+      }
+    });
     this.smashBtn.addEventListener('click', () => this.handlers.onSmashTrigger());
     this.hintBtn.addEventListener('click', () => this.handlers.onToggleLiveHint());
 
@@ -953,6 +999,7 @@ export class AppUI {
 
     this.refreshStaticLabels();
     this.keypadDockEl.classList.toggle('is-hidden', !this.settings.keypadVisible);
+    this.root.classList.toggle('keypad-open', this.settings.keypadVisible);
     this.desktopHintEl.style.display = this.settings.keypadVisible ? 'none' : '';
   }
 
@@ -1011,6 +1058,23 @@ export class AppUI {
 
     this.undoBtn.title = `${dict.undo} (Ctrl+Z)`;
     this.redoBtn.title = `${dict.redo} (Ctrl+Y)`;
+
+    const quickCpBtn = this.root.querySelector<HTMLButtonElement>('[data-action="quick-checkpoint"]');
+    if (quickCpBtn) {
+      quickCpBtn.title =
+        this.settings.locale === 'vi'
+          ? 'Lưu Checkpoint tạm thời ngay'
+          : 'Save Quick Temp Checkpoint';
+    }
+    for (const arrow of STAGE_DIRECTION_ARROWS) {
+      const arrowBtn = this.root.querySelector<HTMLButtonElement>(
+        `[data-nav-arrow="${CSS.escape(arrow.move)}"]`,
+      );
+      if (arrowBtn) {
+        arrowBtn.title = this.settings.locale === 'vi' ? arrow.titleVi : arrow.titleEn;
+      }
+    }
+
     this.updateScrambleBanner();
     this.updateCameraBadge();
   }

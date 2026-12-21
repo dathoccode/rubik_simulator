@@ -7,7 +7,7 @@ import { computeLiveSolveHint } from './core/liveHint';
 import { AdaptiveMoveQueue, type MoveSource } from './core/moveQueue';
 import { getMoveSpec, mapViewRelativeMove, parseNotation } from './core/moves';
 import { SmashPenaltyTracker } from './core/smashPenalty';
-import { SpeedcubeTimer } from './core/timer';
+import { SpeedcubeTimer, type TimerSnapshot } from './core/timer';
 import type { ActionId, CustomAppearance, MoveId, SavedScrambleSlot } from './core/types';
 import { AudioHaptics } from './input/audioHaptics';
 import { KeyboardHandler } from './input/keyboardHandler';
@@ -139,6 +139,15 @@ function bootstrap(): void {
   const tutorialSession = new TutorialPracticeSession();
   let activeCfopPracticeAlg: CfopAlgorithm | null = null;
   let tutorialAutoTimer: number | null = null;
+
+  interface SuspendedSolveSnapshot {
+    cubeState: CubeState;
+    timerSnapshot: TimerSnapshot;
+    moveHistory: MoveId[];
+    wasSolvedBeforeMove: boolean;
+    liveHintWasActive: boolean;
+  }
+  let suspendedSolve: SuspendedSolveSnapshot | null = null;
 
   // Live guided solver state for current scramble
   let liveHintState: LiveHintDockState = {
@@ -302,10 +311,53 @@ function bootstrap(): void {
     }
   };
 
-  const stopTutorial = (): void => {
+  const captureSuspendedSolveIfNeeded = (): void => {
+    if (suspendedSolve !== null) return;
+    moveQueue.flushAll();
+    const now = performance.now();
+    suspendedSolve = {
+      cubeState: cubeState.clone(),
+      timerSnapshot: timer.captureSnapshot(now),
+      moveHistory: [...moveQueue.getMoveHistory()],
+      wasSolvedBeforeMove,
+      liveHintWasActive: liveHintState.active,
+    };
+  };
+
+  const restoreSuspendedSolve = (): void => {
+    const saved = suspendedSolve;
+    suspendedSolve = null;
+    if (!saved) return;
+
+    const now = performance.now();
+    moveQueue.cancelAll();
+    cubeState.cubies = saved.cubeState.clone().cubies;
+    scene.syncFromState(cubeState);
+    scene.renderNow();
+
+    moveQueue.restoreHistory(saved.moveHistory);
+    timer.restoreSnapshot(saved.timerSnapshot, now);
+    wasSolvedBeforeMove = saved.wasSolvedBeforeMove;
+
+    ui.updateScrambleBanner();
+    ui.updateStatsDisplay(timer.getElapsedMs(now), timer.getTurnCount(), timer.getTps(now));
+    audio.playTurnClick(true);
+
+    if (saved.liveHintWasActive) {
+      refreshLiveHint();
+    }
+  };
+
+  const stopTutorial = (restoreSavedSolve = false): void => {
     stopTutorialAuto();
+    activeCfopPracticeAlg = null;
     if (tutorialSession.isActive()) {
-      ui.updateTutorialDock(tutorialSession.stop());
+      ui.updateTutorialDock(tutorialSession.stop(), false);
+    }
+    if (restoreSavedSolve) {
+      restoreSuspendedSolve();
+    } else {
+      suspendedSolve = null;
     }
   };
 
@@ -327,7 +379,7 @@ function bootstrap(): void {
       if (verdict === 'wrong') {
         stopTutorialAuto();
         audio.playWrongTone();
-        ui.updateTutorialDock(tutorialSession.getSnapshot());
+        ui.updateTutorialDock(tutorialSession.getSnapshot(), suspendedSolve !== null);
         ui.nudgeTutorialDockShake();
       } else if (verdict === 'correct') {
         const snap = tutorialSession.getSnapshot();
@@ -335,7 +387,7 @@ function bootstrap(): void {
           stopTutorialAuto();
           audio.playSolvedChime();
         }
-        ui.updateTutorialDock(snap);
+        ui.updateTutorialDock(snap, suspendedSolve !== null);
       }
     }
 
@@ -352,7 +404,7 @@ function bootstrap(): void {
       matchmaking.sendMyMove(physicalMove);
     }
 
-    if (fromKeyboard && settings.keypadVisible) {
+    if (fromKeyboard) {
       ui.flashMoveButton(logicalDisplayMove ?? physicalMove);
     }
 
@@ -425,7 +477,7 @@ function bootstrap(): void {
     if (inv) {
       if (tutorialSession.isActive()) {
         stopTutorialAuto();
-        ui.updateTutorialDock(tutorialSession.onUndo());
+        ui.updateTutorialDock(tutorialSession.onUndo(), suspendedSolve !== null);
       }
       audio.playTurnClick(false);
       scene.renderNow();
@@ -448,7 +500,7 @@ function bootstrap(): void {
           audio.playWrongTone();
           ui.nudgeTutorialDockShake();
         }
-        ui.updateTutorialDock(tutorialSession.getSnapshot());
+        ui.updateTutorialDock(tutorialSession.getSnapshot(), suspendedSolve !== null);
       }
       audio.playTurnClick(false);
       scene.renderNow();
@@ -513,11 +565,13 @@ function bootstrap(): void {
     ui.updateScrambleBanner();
     ui.updateStatsDisplay(0, 0, 0);
 
-    ui.updateTutorialDock(tutorialSession.start(stepIndex));
+    ui.updateTutorialDock(tutorialSession.start(stepIndex), suspendedSolve !== null);
   };
 
-  const startCfopPractice = (alg: CfopAlgorithm): void => {
+  const startCfopPractice = (alg: CfopAlgorithm, autoRun = false): void => {
     if (scene.isSmashed()) return;
+    // Save active scramble, cube state, move history & timer before entering formula practice
+    captureSuspendedSolveIfNeeded();
     stopLiveHint();
     stopTutorialAuto();
     if (matchmaking.isActive()) matchmaking.leaveMatch();
@@ -546,7 +600,12 @@ function bootstrap(): void {
         goalEn: alg.tipEn,
         moves: getCfopMoves(alg),
       }),
+      suspendedSolve !== null,
     );
+
+    if (autoRun) {
+      toggleTutorialAutoPlay();
+    }
   };
 
   const runCfopAlgorithm = (alg: CfopAlgorithm): void => {
@@ -769,7 +828,7 @@ function bootstrap(): void {
       if (activeCfopPracticeAlg) startCfopPractice(activeCfopPracticeAlg);
       else startTutorialStep(tutorialSession.getSnapshot().stepIndex);
     },
-    onTutorialExit: stopTutorial,
+    onTutorialExit: () => stopTutorial(true),
     onClearHistory: () => {
       timer.clearRecords();
       ui.updateStatsDisplay(timer.getElapsedMs(), timer.getTurnCount(), timer.getTps());
