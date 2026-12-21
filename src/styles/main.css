@@ -428,6 +428,26 @@ html[data-theme='light'] .btn-danger {
   vertical-align: middle;
 }
 
+.camera-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-elevated);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.camera-mode-btn.is-peek {
+  border-color: var(--warn);
+  background: rgba(245, 158, 11, 0.16);
+  color: var(--warn);
+}
+
 .camera-reset-btn {
   display: inline-flex;
   align-items: center;
