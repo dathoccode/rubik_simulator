@@ -899,10 +899,8 @@ function bootstrap(): void {
   interaction.setDynamicAxis(settings.dynamicAxis);
 
   scene.cameraController.setOrbitGate((clientX, clientY) => {
-    if (scene.getPhysicsPhase() === 'smashed') {
-      return interaction.hitTestScatteredCubie(clientX, clientY) === null;
-    }
-    if (!settings.mouseCubeEnabled || scene.isSmashed()) return true;
+    if (scene.isSmashed()) return true;
+    if (!settings.mouseCubeEnabled) return true;
     return interaction.hitTestCube(clientX, clientY) === null;
   });
 

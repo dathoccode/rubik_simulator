@@ -49,9 +49,13 @@ export class CubeCameraController {
 
   private isDragging = false;
   private activePointerId: number | null = null;
+  private dragStartX = 0;
+  private dragStartY = 0;
+  private hasMovedPastDeadzone = false;
   private lastX = 0;
   private lastY = 0;
   private lastTapTime = 0;
+  private freeOrbitOverride = false;
   private shakeTimeLeft = 0;
   private shakeIntensity = 0;
 
@@ -87,9 +91,14 @@ export class CubeCameraController {
 
   public setMode(mode: CameraMode): void {
     this.mode = mode;
-    if (mode === 'peek' && !this.isDragging) {
+    if (mode === 'peek' && !this.isDragging && !this.freeOrbitOverride) {
       this.resetView();
     }
+  }
+
+  /** Enables unrestricted free-orbit camera (used during smash/reassembly so camera is never locked). */
+  public setFreeOrbitOverride(enabled: boolean): void {
+    this.freeOrbitOverride = enabled;
   }
 
   public getMode(): CameraMode {
@@ -231,9 +240,9 @@ export class CubeCameraController {
         return;
       }
 
-      // Double-tap on background resets view in Free Orbit mode
+      // Double-tap on background resets view in Free Orbit mode (disabled during smash/reassembly)
       const now = performance.now();
-      if (this.mode === 'orbit' && now - this.lastTapTime < 280) {
+      if (!this.freeOrbitOverride && this.mode === 'orbit' && now - this.lastTapTime < 280) {
         this.resetView();
         this.lastTapTime = 0;
         return;
@@ -242,6 +251,9 @@ export class CubeCameraController {
 
       this.activePointerId = e.pointerId;
       this.isDragging = true;
+      this.dragStartX = e.clientX;
+      this.dragStartY = e.clientY;
+      this.hasMovedPastDeadzone = !this.freeOrbitOverride;
       this.lastX = e.clientX;
       this.lastY = e.clientY;
       try {
@@ -255,6 +267,17 @@ export class CubeCameraController {
 
     el.addEventListener('pointermove', (e) => {
       if (!this.isDragging || e.pointerId !== this.activePointerId) return;
+
+      if (!this.hasMovedPastDeadzone) {
+        if (Math.hypot(e.clientX - this.dragStartX, e.clientY - this.dragStartY) < 5) {
+          return;
+        }
+        this.hasMovedPastDeadzone = true;
+        this.lastX = e.clientX;
+        this.lastY = e.clientY;
+        return;
+      }
+
       const dx = e.clientX - this.lastX;
       const dy = e.clientY - this.lastY;
       this.lastX = e.clientX;
@@ -264,7 +287,7 @@ export class CubeCameraController {
       this.targetTheta -= dx * sensitivity;
       this.targetPhi = Math.max(MIN_PHI, Math.min(MAX_PHI, this.targetPhi - dy * sensitivity));
 
-      if (this.mode === 'peek') {
+      if (!this.freeOrbitOverride && this.mode === 'peek') {
         const maxDeltaTheta = Math.PI * 0.95;
         this.targetTheta = Math.max(
           HOME_THETA - maxDeltaTheta,
@@ -279,8 +302,9 @@ export class CubeCameraController {
       if (e.pointerId !== this.activePointerId) return;
       this.isDragging = false;
       this.activePointerId = null;
+      this.hasMovedPastDeadzone = false;
 
-      if (this.mode === 'peek') {
+      if (!this.freeOrbitOverride && this.mode === 'peek') {
         this.targetTheta = HOME_THETA;
         this.targetPhi = HOME_PHI;
         this.onDirty();

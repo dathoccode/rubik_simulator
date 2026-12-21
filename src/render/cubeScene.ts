@@ -599,6 +599,7 @@ export class CubeScene {
       });
     }
 
+    this.cameraController.setFreeOrbitOverride(true);
     this.cameraController.triggerShake(0.42, 420);
     this.onSmashPhaseChange?.('smashed', 0, this.smashBodies.length);
     this.markDirty();
@@ -758,6 +759,7 @@ export class CubeScene {
   public syncFromState(state: CubeState): void {
     this.clearHoveredHit();
     this.physicsPhase = 'normal';
+    this.cameraController.setFreeOrbitOverride(false);
     this.smashBodies = [];
     this.activeCubieIds = [];
     this.activeMoveId = null;
@@ -973,6 +975,7 @@ export class CubeScene {
       if (allAssembled && this.smashBodies.length > 0) {
         const total = this.smashBodies.length;
         this.physicsPhase = 'normal';
+        this.cameraController.setFreeOrbitOverride(false);
         this.smashBodies = [];
         this.onSmashPhaseChange?.('normal', total, total);
         return true;
@@ -997,6 +1000,7 @@ export class CubeScene {
     if (t >= 1) {
       const total = this.smashBodies.length;
       this.physicsPhase = 'normal';
+      this.cameraController.setFreeOrbitOverride(false);
       this.smashBodies = [];
       this.onSmashPhaseChange?.('normal', total, total);
     }
