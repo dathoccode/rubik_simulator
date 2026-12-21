@@ -88,6 +88,12 @@ export class AdaptiveMoveQueue {
     this.callbacks.onHistoryChange?.();
   }
 
+  public restoreHistory(history: readonly MoveId[]): void {
+    this.undoStack = [...history];
+    this.redoStack = [];
+    this.callbacks.onHistoryChange?.();
+  }
+
   public enqueue(moveId: MoveId, source: MoveSource = 'user'): void {
     if (source === 'user') {
       this.undoStack.push(moveId);

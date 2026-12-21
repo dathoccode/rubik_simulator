@@ -2,6 +2,13 @@ import type { SolveRecord } from './types';
 
 export type TimerPhase = 'idle' | 'ready' | 'running' | 'solved';
 
+export interface TimerSnapshot {
+  phase: TimerPhase;
+  elapsedMs: number;
+  turnCount: number;
+  currentScramble: string;
+}
+
 const STORAGE_KEY = 'cubezero.solves.v1';
 const MAX_STORED_SOLVES = 100;
 
@@ -87,6 +94,27 @@ export class SpeedcubeTimer {
     this.elapsedMs = Math.max(0, savedElapsedMs);
     this.turnCount = Math.max(0, savedTurns);
     this.currentScramble = scrambleNotation;
+  }
+
+  /** Captures exact timer state (used to pause & restore solve when previewing a pinned formula). */
+  public captureSnapshot(nowPerfMs = performance.now()): TimerSnapshot {
+    return {
+      phase: this.phase,
+      elapsedMs: this.getElapsedMs(nowPerfMs),
+      turnCount: this.turnCount,
+      currentScramble: this.currentScramble,
+    };
+  }
+
+  /** Restores a previously captured timer snapshot seamlessly from the exact paused millisecond. */
+  public restoreSnapshot(snap: TimerSnapshot, nowPerfMs = performance.now()): void {
+    this.phase = snap.phase;
+    this.elapsedMs = Math.max(0, snap.elapsedMs);
+    this.turnCount = Math.max(0, snap.turnCount);
+    this.currentScramble = snap.currentScramble;
+    if (snap.phase === 'running') {
+      this.startPerfMs = nowPerfMs - this.elapsedMs;
+    }
   }
 
   /** Called on Reset to solved cube. */
