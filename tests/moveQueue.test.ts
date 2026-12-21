@@ -81,4 +81,34 @@ describe('AdaptiveMoveQueue', () => {
     queue.redo();
     expect(cube.isSolved()).toBe(false);
   });
+
+  it('restores move history cleanly for suspended solve recovery', () => {
+    let historyNotified = 0;
+    const queue = new AdaptiveMoveQueue(
+      {
+        onTurnStart: () => {},
+        onTurnProgress: () => {},
+        onTurnComplete: () => {},
+        onHistoryChange: () => {
+          historyNotified += 1;
+        },
+      },
+      0,
+    );
+
+    queue.enqueue('R');
+    queue.enqueue('U');
+    const saved = [...queue.getMoveHistory()];
+
+    queue.cancelAll();
+    expect(queue.getMoveHistory()).toEqual([]);
+    expect(queue.canUndo()).toBe(false);
+
+    const beforeCount = historyNotified;
+    queue.restoreHistory(saved);
+    expect(queue.getMoveHistory()).toEqual(['R', 'U']);
+    expect(queue.canUndo()).toBe(true);
+    expect(queue.canRedo()).toBe(false);
+    expect(historyNotified).toBeGreaterThan(beforeCount);
+  });
 });
