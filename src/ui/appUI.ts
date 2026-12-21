@@ -386,9 +386,14 @@ export class AppUI {
     total: number,
     penalty: SmashPenaltySnapshot,
   ): void {
+    this.root.classList.toggle('is-smashed', isSmashed);
     this.smashOverlayEl.classList.toggle('is-visible', isSmashed);
     this.smashBtn.classList.toggle('is-active', isSmashed);
     if (!isSmashed) return;
+
+    if (this.openModal !== 'none') {
+      this.closeModal();
+    }
 
     const isVi = this.settings.locale === 'vi';
     const pct = Math.min(100, Math.round((assembled / Math.max(1, total)) * 100));
@@ -397,23 +402,23 @@ export class AppUI {
 
     const autoBtnLabel = unlocked
       ? isVi
-        ? '🧲 Tự động lắp lại (Đã mở khóa!)'
-        : '🧲 Auto-Reassemble (Unlocked!)'
+        ? '🧲 Tự lắp lại'
+        : '🧲 Auto-Reassemble'
       : isVi
-        ? `🔒 Tự động lắp lại (chờ ${formatCooldownMs(remaining)} • Lần đập #${penalty.smashCount})`
-        : `🔒 Auto-Reassemble (wait ${formatCooldownMs(remaining)} • Smash #${penalty.smashCount})`;
+        ? `🔒 Tự lắp (${formatCooldownMs(remaining)} • #${penalty.smashCount})`
+        : `🔒 Auto (${formatCooldownMs(remaining)} • #${penalty.smashCount})`;
 
     this.smashOverlayEl.innerHTML = `
       <div class="smash-progress-row">
-        <span>🧩 ${isVi ? 'Lắp thủ công bằng tay' : 'Manual Hand Reassembly'}</span>
-        <span style="font-family:var(--font-mono);color:var(--accent)">${assembled} / ${total}</span>
+        <span>🧩 ${isVi ? 'Lắp lại từng mảnh' : 'Reassemble Pieces'}</span>
+        <span style="font-family:var(--font-mono);color:var(--accent)">${assembled}/${total}</span>
       </div>
       <div class="smash-bar-track"><div class="smash-bar-fill" style="width:${pct}%"></div></div>
-      <div class="setting-desc">
+      <div class="smash-mini-hint">
         ${
           isVi
-            ? 'Bấm hoặc quét qua từng viên rời để lắp lại ngay — hoặc chờ hết thời gian phạt (tăng +10 phút mỗi lần đập!).'
-            : 'Click or sweep across each scattered cubie to snap it back — or wait for the escalating cooldown (+10 min per smash!).'
+            ? 'Click từng mảnh rời để lắp lại (không kéo quét).'
+            : 'Click each scattered piece individually to snap back.'
         }
       </div>
       <button type="button" class="btn ${unlocked ? 'btn-primary' : ''} reassemble-pill" data-action="auto-reassemble" ${unlocked ? '' : 'disabled'}>
