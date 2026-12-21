@@ -25,6 +25,7 @@ import { formatComboLabel, type KeyCombo, type KeymapStore } from '../input/keym
 import { DEFAULT_WCA_COLORS } from '../render/cubeScene';
 import { BEGINNER_STEPS } from '../tutorial/beginnerGuide';
 import type { CfopAlgorithm, CfopCategory } from '../tutorial/cfopAlgorithms';
+import { analyzeCfopState } from '../core/cfopAnalyzer';
 import type { CheckpointStore, CubeCheckpoint } from '../core/checkpoints';
 import type { CubeState } from '../core/cubeState';
 import { renderCfopModal } from './cfopModal';
@@ -160,6 +161,7 @@ export function renderModalByKind(kind: ModalKind, ctx: ModalContext): (() => vo
         activeCategory: ctx.cfopCategory,
         searchQuery: ctx.cfopSearch,
         pinnedAlgId: ctx.pinnedAlgId,
+        analysis: analyzeCfopState(ctx.getCurrentCubeState()),
         onCategoryChange: (cat) => {
           ctx.setCfopCategory(cat);
           ctx.rerender();
@@ -285,14 +287,6 @@ function renderSettingsModal(ctx: ModalContext): void {
         </div>
       </div>
 
-      <div class="setting-group">
-        <span class="setting-label">${dict.cameraModeLabel}</span>
-        <div class="seg-control">
-          <button type="button" class="seg-btn ${settings.cameraMode === 'orbit' ? 'is-active' : ''}" data-cam="orbit">${dict.cameraOrbit}</button>
-          <button type="button" class="seg-btn ${settings.cameraMode === 'peek' ? 'is-active' : ''}" data-cam="peek">${dict.cameraPeek}</button>
-        </div>
-      </div>
-
       <div class="setting-row">
         <div>
           <div class="setting-label">${dict.dynamicAxisLabel}</div>
@@ -361,11 +355,6 @@ function renderSettingsModal(ctx: ModalContext): void {
   ctx.card.querySelectorAll<HTMLButtonElement>('[data-style]').forEach((btn) => {
     btn.addEventListener('click', () =>
       ctx.onSettingsChange({ cubeStyle: btn.dataset.style as CubeVisualStyle }),
-    );
-  });
-  ctx.card.querySelectorAll<HTMLButtonElement>('[data-cam]').forEach((btn) => {
-    btn.addEventListener('click', () =>
-      ctx.onSettingsChange({ cameraMode: btn.dataset.cam as CameraMode }),
     );
   });
   ctx.card.querySelectorAll<HTMLButtonElement>('[data-preset]').forEach((btn) => {

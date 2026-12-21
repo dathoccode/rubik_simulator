@@ -1,6 +1,7 @@
 import type { CloudService } from '../cloud/cloudService';
 import type { MatchSessionState, MatchmakingManager } from '../cloud/matchmaking';
 import type { CheckpointStore, CubeCheckpoint } from '../core/checkpoints';
+import { analyzeCfopState } from '../core/cfopAnalyzer';
 import type { CubeState } from '../core/cubeState';
 import type { LiveHintResult } from '../core/liveHint';
 import { getRankTier } from '../core/rank';
@@ -312,6 +313,13 @@ export class AppUI {
     this.runModalCleanup();
     this.openModal = kind;
     this.listeningBindId = null;
+    if (kind === 'cfop') {
+      const analysis = analyzeCfopState(this.handlers.getCurrentCubeState());
+      if (analysis.stage !== 'solved') {
+        this.cfopCategory = analysis.recommendedCategory;
+        this.cfopSearch = '';
+      }
+    }
     this.renderModalContent(false);
     this.modalBackdropEl.classList.add('is-open');
   }
@@ -1105,8 +1113,6 @@ export class AppUI {
 
   private updateCameraBadge(): void {
     const dict = getDict(this.settings.locale);
-    const isVi = this.settings.locale === 'vi';
-    const isOrbit = this.settings.cameraMode === 'orbit';
     const fCol = basisAxisColor(this.currentBasis.F, this.appearance.faceColors);
     const uCol = basisAxisColor(this.currentBasis.U, this.appearance.faceColors);
     const rCol = basisAxisColor(this.currentBasis.R, this.appearance.faceColors);
@@ -1115,29 +1121,10 @@ export class AppUI {
       ? `<span>F<i class="axis-dot" style="background:${fCol}"></i> U<i class="axis-dot" style="background:${uCol}"></i> R<i class="axis-dot" style="background:${rCol}"></i></span>`
       : `<span>${dict.peekHint}</span>`;
 
-    const modeLabel = isOrbit
-      ? '🔓 Free Cam'
-      : isVi
-        ? '🔒 Tự hồi góc'
-        : '🔒 Peek';
-    const modeTitle = isOrbit
-      ? isVi
-        ? 'Đang ở chế độ Free Cam 360° — bấm để đổi sang Tự hồi góc'
-        : 'Free Orbit 360° active — click to switch to Peek mode'
-      : isVi
-        ? 'Đang bật Tự hồi góc (thả chuột sẽ quay về góc chuẩn) — bấm để bật Free Cam 360°'
-        : 'Peek auto-return active — click to enable Free Cam 360°';
-
     this.cameraBadgeEl.innerHTML = `
       ${axisDots}
-      <button type="button" class="camera-mode-btn ${isOrbit ? '' : 'is-peek'}" data-action="toggle-cam-mode" title="${modeTitle}">${modeLabel}</button>
       <button type="button" class="camera-reset-btn" data-action="reset-cam">${ICONS.camera} ${dict.resetCamera}</button>
     `;
-    this.cameraBadgeEl
-      .querySelector('[data-action="toggle-cam-mode"]')
-      ?.addEventListener('click', () => {
-        this.handlers.onSettingsChange({ cameraMode: isOrbit ? 'peek' : 'orbit' });
-      });
     this.cameraBadgeEl
       .querySelector('[data-action="reset-cam"]')
       ?.addEventListener('click', () => this.handlers.onResetCamera());

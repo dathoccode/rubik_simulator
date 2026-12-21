@@ -59,6 +59,7 @@ function loadSettings(): AppSettings {
     return {
       ...defaults,
       ...parsed,
+      cameraMode: 'orbit',
       keypadVisible: isCompactOrTouch ? true : (parsed.keypadVisible ?? false),
     };
   } catch {

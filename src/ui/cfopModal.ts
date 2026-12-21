@@ -1,3 +1,4 @@
+import type { CfopAnalysisResult, CfopMatchedAlgorithm } from '../core/cfopAnalyzer';
 import { CubeState } from '../core/cubeState';
 import { parseNotation } from '../core/moves';
 import type { FaceColor, Locale } from '../core/types';
@@ -16,6 +17,7 @@ export interface CfopModalOptions {
   activeCategory: CfopCategory;
   searchQuery: string;
   pinnedAlgId: string | null;
+  analysis: CfopAnalysisResult;
   onCategoryChange: (cat: CfopCategory) => void;
   onSearchChange: (q: string) => void;
   onTogglePinAlgorithm: (alg: CfopAlgorithm) => void;
@@ -96,11 +98,23 @@ export function buildTopLayerSvg(alg: CfopAlgorithm): string {
 
 export function renderCfopModal(opts: CfopModalOptions): void {
   const isVi = opts.locale === 'vi';
+  const analysis = opts.analysis;
+  const matchMap = new Map<string, CfopMatchedAlgorithm>(
+    analysis.matches.map((m) => [m.algorithmId, m]),
+  );
+
   const counts: Record<CfopCategory, number> = {
     f2l: CFOP_ALGORITHMS.filter((a) => a.category === 'f2l').length,
     oll: CFOP_ALGORITHMS.filter((a) => a.category === 'oll').length,
     pll: CFOP_ALGORITHMS.filter((a) => a.category === 'pll').length,
     extra: CFOP_ALGORITHMS.filter((a) => a.category === 'extra').length,
+  };
+
+  const matchCounts: Record<CfopCategory, number> = {
+    f2l: analysis.matches.filter((m) => m.category === 'f2l').length,
+    oll: analysis.matches.filter((m) => m.category === 'oll').length,
+    pll: analysis.matches.filter((m) => m.category === 'pll').length,
+    extra: 0,
   };
 
   const q = opts.searchQuery.trim().toLowerCase();
@@ -117,66 +131,141 @@ export function renderCfopModal(opts: CfopModalOptions): void {
     );
   });
 
-  // Group filtered algorithms by subgroup label
-  const grouped = new Map<string, CfopAlgorithm[]>();
+  const renderCard = (alg: CfopAlgorithm, match?: CfopMatchedAlgorithm): string => {
+    const svg = buildTopLayerSvg(alg);
+    const isPinned = opts.pinnedAlgId === alg.id;
+    const badgeLabel = match
+      ? match.matchKind === 'exact'
+        ? isVi
+          ? '🎯 Khớp chính xác'
+          : '🎯 Exact Match'
+        : match.matchKind === 'two-look'
+          ? '🧭 2-Look OLL'
+          : isVi
+            ? '🔮 Dự kiến sau Cross'
+            : '🔮 After Cross'
+      : '';
+    return `
+      <div class="cfop-card ${isPinned ? 'is-pinned' : ''} ${match ? 'is-matched' : ''}" data-cfop-card="${alg.id}">
+        ${svg ? `<div class="cfop-diagram-wrap">${svg}</div>` : ''}
+        <div class="cfop-card-main">
+          <div class="cfop-card-head">
+            <div>
+              <strong class="cfop-name">${alg.name}</strong>
+              <span class="cfop-nick">• ${isVi ? alg.nicknameVi : alg.nicknameEn}</span>
+            </div>
+            ${match ? `<span class="cfop-match-badge is-${match.matchKind}">${badgeLabel}</span>` : ''}
+          </div>
+          ${match ? `<div class="cfop-match-reason">${isVi ? match.reasonVi : match.reasonEn}</div>` : ''}
+          <div class="step-formula-box" style="font-size:12.5px;padding:6px 9px">${alg.algorithm}</div>
+          <div class="setting-desc" style="font-size:11.5px">${isVi ? alg.tipVi : alg.tipEn}</div>
+          <div class="cfop-card-actions">
+            <button type="button" class="btn btn-primary" style="height:28px;font-size:11.5px" data-cfop-practice="${alg.id}">
+              ▶ ${isVi ? 'Thực hành 3D' : 'Practice 3D'}
+            </button>
+            <button type="button" class="btn ${isPinned ? 'is-active' : ''}" style="height:28px;font-size:11.5px" data-cfop-pin="${alg.id}">
+              📌 ${isPinned ? (isVi ? 'Đang ghim' : 'Pinned') : isVi ? 'Ghim' : 'Pin'}
+            </button>
+            <button type="button" class="btn" style="height:28px;font-size:11.5px" data-cfop-run="${alg.id}">
+              ⚡ ${isVi ? 'Chạy thử' : 'Run'}
+            </button>
+            <button type="button" class="btn" style="height:28px;font-size:11.5px" data-cfop-copy="${alg.id}">
+              📋 ${isVi ? 'Copy' : 'Copy'}
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+  };
+
+  // Prioritize matched algorithms in a dedicated top section (no duplicates below)
+  const matchedAlgs: CfopAlgorithm[] = [];
+  const unmatchedAlgs: CfopAlgorithm[] = [];
   for (const alg of filtered) {
+    if (matchMap.has(alg.id)) matchedAlgs.push(alg);
+    else unmatchedAlgs.push(alg);
+  }
+
+  // Group unmatched algorithms by subgroup label
+  const grouped = new Map<string, CfopAlgorithm[]>();
+  for (const alg of unmatchedAlgs) {
     const key = isVi ? alg.subgroupVi : alg.subgroupEn;
     const list = grouped.get(key) ?? [];
     list.push(alg);
     grouped.set(key, list);
   }
 
+  const matchedSectionHtml =
+    matchedAlgs.length > 0
+      ? `
+        <div class="setting-group" data-ref="cfop-matched-section">
+          <span class="setting-label" style="color:var(--success)">
+            ${isVi ? '🎯 Khớp với scramble hiện tại' : '🎯 Matched to Current Cube'} (${matchedAlgs.length})
+          </span>
+          <div class="cfop-list">
+            ${matchedAlgs.map((alg) => renderCard(alg, matchMap.get(alg.id))).join('')}
+          </div>
+        </div>
+      `
+      : '';
+
+  const restSectionsHtml = Array.from(grouped.entries())
+    .map(
+      ([groupTitle, items]) => `
+        <div class="setting-group">
+          <span class="setting-label" style="color:var(--accent)">${groupTitle}</span>
+          <div class="cfop-list">
+            ${items.map((alg) => renderCard(alg)).join('')}
+          </div>
+        </div>
+      `,
+    )
+    .join('');
+
   const sectionsHtml =
     filtered.length === 0
       ? `<div class="setting-desc" style="text-align:center;padding:24px 8px">${
           isVi ? 'Không tìm thấy công thức nào phù hợp.' : 'No matching algorithms found.'
         }</div>`
-      : Array.from(grouped.entries())
-          .map(
-            ([groupTitle, items]) => `
-        <div class="setting-group">
-          <span class="setting-label" style="color:var(--accent)">${groupTitle}</span>
-          <div class="cfop-list">
-            ${items
-              .map((alg) => {
-                const svg = buildTopLayerSvg(alg);
-                const isPinned = opts.pinnedAlgId === alg.id;
-                return `
-              <div class="cfop-card ${isPinned ? 'is-pinned' : ''}">
-                ${svg ? `<div class="cfop-diagram-wrap">${svg}</div>` : ''}
-                <div class="cfop-card-main">
-                  <div class="cfop-card-head">
-                    <div>
-                      <strong class="cfop-name">${alg.name}</strong>
-                      <span class="cfop-nick">• ${isVi ? alg.nicknameVi : alg.nicknameEn}</span>
-                    </div>
-                  </div>
-                  <div class="step-formula-box" style="font-size:12.5px;padding:6px 9px">${alg.algorithm}</div>
-                  <div class="setting-desc" style="font-size:11.5px">${isVi ? alg.tipVi : alg.tipEn}</div>
-                  <div class="cfop-card-actions">
-                    <button type="button" class="btn btn-primary" style="height:28px;font-size:11.5px" data-cfop-practice="${alg.id}">
-                      ▶ ${isVi ? 'Thực hành 3D' : 'Practice 3D'}
-                    </button>
-                    <button type="button" class="btn ${isPinned ? 'is-active' : ''}" style="height:28px;font-size:11.5px" data-cfop-pin="${alg.id}">
-                      📌 ${isPinned ? (isVi ? 'Đang ghim' : 'Pinned') : isVi ? 'Ghim' : 'Pin'}
-                    </button>
-                    <button type="button" class="btn" style="height:28px;font-size:11.5px" data-cfop-run="${alg.id}">
-                      ⚡ ${isVi ? 'Chạy thử' : 'Run'}
-                    </button>
-                    <button type="button" class="btn" style="height:28px;font-size:11.5px" data-cfop-copy="${alg.id}">
-                      📋 ${isVi ? 'Copy' : 'Copy'}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            `;
-              })
-              .join('')}
-          </div>
-        </div>
-      `,
-          )
-          .join('');
+      : `${matchedSectionHtml}${restSectionsHtml}`;
+
+  const stageLabelMap: Record<CfopAnalysisResult['stage'], string> = isVi
+    ? {
+        solved: '✅ ĐÃ GIẢI',
+        cross: 'CROSS',
+        f2l: 'F2L',
+        oll: 'OLL',
+        pll: 'PLL',
+      }
+    : {
+        solved: '✅ SOLVED',
+        cross: 'CROSS',
+        f2l: 'F2L',
+        oll: 'OLL',
+        pll: 'PLL',
+      };
+
+  const showJumpBtn =
+    analysis.stage !== 'solved' &&
+    analysis.matches.length > 0 &&
+    !q &&
+    opts.activeCategory !== analysis.recommendedCategory;
+
+  const bannerHtml = `
+    <div class="cfop-analysis-banner is-${analysis.stage}" data-ref="cfop-analysis-banner">
+      <div class="cfop-analysis-main">
+        <span class="cfop-stage-pill">${stageLabelMap[analysis.stage]}</span>
+        <span class="cfop-analysis-text">${isVi ? analysis.summaryVi : analysis.summaryEn}</span>
+      </div>
+      ${
+        showJumpBtn
+          ? `<button type="button" class="btn btn-primary" style="height:26px;font-size:11px;flex:0 0 auto" data-action="jump-recommended">
+              ${isVi ? `Xem ${analysis.recommendedCategory.toUpperCase()} (${matchCounts[analysis.recommendedCategory]})` : `Jump to ${analysis.recommendedCategory.toUpperCase()} (${matchCounts[analysis.recommendedCategory]})`}
+            </button>`
+          : ''
+      }
+    </div>
+  `;
 
   opts.card.innerHTML = `
     <div class="modal-header">
@@ -188,11 +277,13 @@ export function renderCfopModal(opts: CfopModalOptions): void {
     </div>
     <div class="modal-body">
       <div class="seg-control" style="grid-template-columns:repeat(4,minmax(0,1fr))">
-        <button type="button" class="seg-btn ${opts.activeCategory === 'f2l' && !q ? 'is-active' : ''}" data-cfop-cat="f2l">F2L (${counts.f2l})</button>
-        <button type="button" class="seg-btn ${opts.activeCategory === 'oll' && !q ? 'is-active' : ''}" data-cfop-cat="oll">OLL (${counts.oll})</button>
-        <button type="button" class="seg-btn ${opts.activeCategory === 'pll' && !q ? 'is-active' : ''}" data-cfop-cat="pll">PLL (${counts.pll}/21)</button>
+        <button type="button" class="seg-btn ${opts.activeCategory === 'f2l' && !q ? 'is-active' : ''}" data-cfop-cat="f2l">F2L (${counts.f2l})${matchCounts.f2l > 0 ? ' • 🎯' : ''}</button>
+        <button type="button" class="seg-btn ${opts.activeCategory === 'oll' && !q ? 'is-active' : ''}" data-cfop-cat="oll">OLL (${counts.oll})${matchCounts.oll > 0 ? ' • 🎯' : ''}</button>
+        <button type="button" class="seg-btn ${opts.activeCategory === 'pll' && !q ? 'is-active' : ''}" data-cfop-cat="pll">PLL (${counts.pll}/21)${matchCounts.pll > 0 ? ' • 🎯' : ''}</button>
         <button type="button" class="seg-btn ${opts.activeCategory === 'extra' && !q ? 'is-active' : ''}" data-cfop-cat="extra">${isVi ? 'Mẹo' : 'Triggers'} (${counts.extra})</button>
       </div>
+
+      ${bannerHtml}
 
       <input
         type="search"
@@ -212,6 +303,12 @@ export function renderCfopModal(opts: CfopModalOptions): void {
   opts.card
     .querySelector('[data-action="cfop-notation"]')
     ?.addEventListener('click', () => opts.onOpenNotation());
+  opts.card
+    .querySelector('[data-action="jump-recommended"]')
+    ?.addEventListener('click', () => {
+      opts.onSearchChange('');
+      opts.onCategoryChange(analysis.recommendedCategory);
+    });
 
   opts.card.querySelectorAll<HTMLButtonElement>('[data-cfop-cat]').forEach((btn) => {
     btn.addEventListener('click', () => {
