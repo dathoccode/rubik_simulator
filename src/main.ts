@@ -880,13 +880,13 @@ function bootstrap(): void {
   scene.setTheme(settings.theme);
   scene.setVisualStyle(settings.cubeStyle, cubeState);
   scene.cameraController.setMode(settings.cameraMode);
-  void scene.applyCustomAppearance(appearance, cubeState);
-
-  // Restore smashed state if user refreshed mid-penalty so cooldown cannot be bypassed!
-  if (smashPenalty.getSnapshot().isBroken) {
-    scene.smash();
-    syncSmashHud();
-  }
+  void scene.applyCustomAppearance(appearance, cubeState).then(() => {
+    // Restore smashed state AFTER appearance sync so async syncFromState cannot overwrite it!
+    if (smashPenalty.getSnapshot().isBroken && !scene.isSmashed()) {
+      scene.smash();
+      syncSmashHud();
+    }
+  });
 
   // Direct raycast drag & wheel on cube faces; click/sweep scattered pieces while smashed!
   interaction = new CubePointerInteraction(

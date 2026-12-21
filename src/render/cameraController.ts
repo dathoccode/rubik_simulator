@@ -231,9 +231,22 @@ export class CubeCameraController {
   private bindEvents(): void {
     const el = this.domElement;
 
+    const clearDragState = (snapBackPeek: boolean): void => {
+      if (!this.isDragging && this.activePointerId === null) return;
+      this.isDragging = false;
+      this.activePointerId = null;
+      this.hasMovedPastDeadzone = false;
+
+      if (snapBackPeek && !this.freeOrbitOverride && this.mode === 'peek') {
+        this.targetTheta = HOME_THETA;
+        this.targetPhi = HOME_PHI;
+        this.onDirty();
+      }
+    };
+
     el.addEventListener('pointerdown', (e) => {
-      if (this.activePointerId !== null) return;
       if (e.button !== 0 && e.button !== 2 && e.pointerType === 'mouse') return;
+      if (this.activePointerId !== null && e.pointerType !== 'mouse') return;
 
       // Right-click always orbits; left-click / touch only orbits when gate allows (background)
       if (e.button !== 2 && this.orbitGate && !this.orbitGate(e.clientX, e.clientY)) {
@@ -267,6 +280,10 @@ export class CubeCameraController {
 
     el.addEventListener('pointermove', (e) => {
       if (!this.isDragging || e.pointerId !== this.activePointerId) return;
+      if (e.pointerType === 'mouse' && e.buttons === 0) {
+        clearDragState(true);
+        return;
+      }
 
       if (!this.hasMovedPastDeadzone) {
         if (Math.hypot(e.clientX - this.dragStartX, e.clientY - this.dragStartY) < 5) {
@@ -300,18 +317,14 @@ export class CubeCameraController {
 
     const endDrag = (e: PointerEvent) => {
       if (e.pointerId !== this.activePointerId) return;
-      this.isDragging = false;
-      this.activePointerId = null;
-      this.hasMovedPastDeadzone = false;
-
-      if (!this.freeOrbitOverride && this.mode === 'peek') {
-        this.targetTheta = HOME_THETA;
-        this.targetPhi = HOME_PHI;
-        this.onDirty();
-      }
+      clearDragState(true);
     };
 
     el.addEventListener('pointerup', endDrag);
     el.addEventListener('pointercancel', endDrag);
+    el.addEventListener('lostpointercapture', endDrag);
+    window.addEventListener('pointerup', endDrag);
+    window.addEventListener('pointercancel', endDrag);
+    window.addEventListener('blur', () => clearDragState(true));
   }
 }

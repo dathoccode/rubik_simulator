@@ -559,8 +559,13 @@ export class CubeScene {
       this.loadedCenterLogo = null;
     }
 
-    await Promise.all(promises);
-    this.syncFromState(currentState);
+    if (promises.length > 0) {
+      await Promise.all(promises);
+    }
+    // Never wipe active smash/reassembly physics state when async textures finish loading
+    if (this.physicsPhase === 'normal') {
+      this.syncFromState(currentState);
+    }
   }
 
   /** Physics explosion: scatters all 26 cubies outward within a visible bounded arena! */
