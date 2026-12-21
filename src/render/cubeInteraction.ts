@@ -5,6 +5,7 @@ import { resolveWorldWheelMove } from '../core/wheelRules';
 import type { CubeScene } from './cubeScene';
 
 const DRAG_THRESHOLD_PX = 18;
+const CLICK_MAX_MOVE_PX = 12;
 const WHEEL_COOLDOWN_MS = 65;
 
 interface DragHitState {
@@ -15,6 +16,13 @@ interface DragHitState {
   worldNormal: THREE.Vector3;
   worldPoint: THREE.Vector3;
   triggered: boolean;
+}
+
+interface PendingScatteredClick {
+  pointerId: number;
+  cubieId: number;
+  startX: number;
+  startY: number;
 }
 
 function snapToCardinal(v: THREE.Vector3): THREE.Vector3 {
@@ -47,7 +55,7 @@ export class CubePointerInteraction {
   private ndc = new THREE.Vector2();
 
   private dragState: DragHitState | null = null;
-  private sweepingScatteredPointerId: number | null = null;
+  private pendingScatteredClick: PendingScatteredClick | null = null;
   private lastWheelTime = 0;
   private enabled = true;
   private dynamicAxis = true;
@@ -197,12 +205,18 @@ export class CubePointerInteraction {
     el.addEventListener('pointerdown', (e) => {
       if (e.button !== 0 && e.pointerType === 'mouse') return;
 
-      // Manual hand reassembly: click/tap (or sweep!) scattered cubies while smashed
+      // Manual hand reassembly: strict click-only (NO drag/sweep) on each scattered cubie
       if (this.scene.getPhysicsPhase() === 'smashed') {
         const cubieId = this.hitTestScatteredCubie(e.clientX, e.clientY);
         if (cubieId !== null) {
-          this.sweepingScatteredPointerId = e.pointerId;
-          this.onPickScatteredCubie?.(cubieId);
+          this.pendingScatteredClick = {
+            pointerId: e.pointerId,
+            cubieId,
+            startX: e.clientX,
+            startY: e.clientY,
+          };
+        } else {
+          this.pendingScatteredClick = null;
         }
         return;
       }
@@ -233,14 +247,17 @@ export class CubePointerInteraction {
     });
 
     el.addEventListener('pointermove', (e) => {
-      // Sweeping across scattered pieces while holding pointer down snaps them rapidly!
+      // Cancel pending piece click if pointer drags/sweeps instead of clicking
       if (
-        this.sweepingScatteredPointerId === e.pointerId &&
-        this.scene.getPhysicsPhase() === 'smashed'
+        this.pendingScatteredClick &&
+        this.pendingScatteredClick.pointerId === e.pointerId
       ) {
-        const cubieId = this.hitTestScatteredCubie(e.clientX, e.clientY);
-        if (cubieId !== null) {
-          this.onPickScatteredCubie?.(cubieId);
+        const moved = Math.hypot(
+          e.clientX - this.pendingScatteredClick.startX,
+          e.clientY - this.pendingScatteredClick.startY,
+        );
+        if (moved > CLICK_MAX_MOVE_PX) {
+          this.pendingScatteredClick = null;
         }
         return;
       }
@@ -284,16 +301,34 @@ export class CubePointerInteraction {
       this.scene.clearHoveredHit();
     });
 
-    const endDrag = (e: PointerEvent) => {
+    el.addEventListener('pointerup', (e) => {
       if (this.dragState && e.pointerId === this.dragState.pointerId) {
         this.dragState = null;
       }
-      if (this.sweepingScatteredPointerId === e.pointerId) {
-        this.sweepingScatteredPointerId = null;
+      if (
+        this.pendingScatteredClick &&
+        this.pendingScatteredClick.pointerId === e.pointerId
+      ) {
+        const click = this.pendingScatteredClick;
+        this.pendingScatteredClick = null;
+        const moved = Math.hypot(e.clientX - click.startX, e.clientY - click.startY);
+        if (moved <= CLICK_MAX_MOVE_PX && this.scene.getPhysicsPhase() === 'smashed') {
+          this.onPickScatteredCubie?.(click.cubieId);
+        }
       }
-    };
-    el.addEventListener('pointerup', endDrag);
-    el.addEventListener('pointercancel', endDrag);
+    });
+
+    el.addEventListener('pointercancel', (e) => {
+      if (this.dragState && e.pointerId === this.dragState.pointerId) {
+        this.dragState = null;
+      }
+      if (
+        this.pendingScatteredClick &&
+        this.pendingScatteredClick.pointerId === e.pointerId
+      ) {
+        this.pendingScatteredClick = null;
+      }
+    });
 
     // Mouse wheel while hovering any cell turns the exact row/column layer per cell rules!
     el.addEventListener(
