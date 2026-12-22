@@ -132,6 +132,7 @@ export class AppUI {
   private cfopCategory: CfopCategory = 'pll';
   private cfopSearch = '';
   private pinnedAlgId: string | null = null;
+  private pinnedAlgCollapsed = false;
   private activeCheckpointId: string | null = null;
   private toastTimeout: number | null = null;
   private currentBasis: ViewBasis = { R: [1, 0, 0], U: [0, 1, 0], F: [0, 0, 1] };
@@ -211,6 +212,7 @@ export class AppUI {
 
   private setPinnedAlgId(id: string | null): void {
     this.pinnedAlgId = id;
+    this.pinnedAlgCollapsed = false;
     try {
       if (id) localStorage.setItem(PINNED_CFOP_STORAGE_KEY, id);
       else localStorage.removeItem(PINNED_CFOP_STORAGE_KEY);
@@ -223,12 +225,29 @@ export class AppUI {
   private renderPinnedAlgCard(): void {
     const alg = this.pinnedAlgId ? CFOP_ALGORITHMS.find((a) => a.id === this.pinnedAlgId) : null;
     if (!alg) {
-      this.pinnedAlgCardEl.classList.remove('is-visible');
+      this.pinnedAlgCardEl.classList.remove('is-visible', 'is-collapsed');
       this.pinnedAlgCardEl.innerHTML = '';
+      this.pinnedAlgCardEl.onclick = null;
       return;
     }
 
     const isVi = this.settings.locale === 'vi';
+
+    if (this.pinnedAlgCollapsed) {
+      this.pinnedAlgCardEl.classList.add('is-visible', 'is-collapsed');
+      this.pinnedAlgCardEl.innerHTML = `
+        <span class="pinned-alg-title">📌 ${alg.name}</span>
+        <button type="button" class="btn btn-icon" style="height:20px;width:20px;font-size:11px;border-radius:999px" data-pin-act="toggle-collapse" title="${isVi ? 'Hiện công thức đang ghim' : 'Expand pinned formula'}">▾</button>
+      `;
+      this.pinnedAlgCardEl.onclick = () => {
+        this.pinnedAlgCollapsed = false;
+        this.renderPinnedAlgCard();
+      };
+      return;
+    }
+
+    this.pinnedAlgCardEl.onclick = null;
+    this.pinnedAlgCardEl.classList.remove('is-collapsed');
     const svg = buildTopLayerSvg(alg);
     this.pinnedAlgCardEl.innerHTML = `
       ${svg ? `<div class="pinned-alg-diagram">${svg}</div>` : ''}
@@ -239,6 +258,7 @@ export class AppUI {
             <button type="button" class="btn btn-icon" style="height:24px;width:24px;font-size:11px" data-pin-act="practice" title="${isVi ? 'Thực hành 3D' : 'Practice 3D'}">▶</button>
             <button type="button" class="btn btn-icon" style="height:24px;width:24px;font-size:11px" data-pin-act="run" title="${isVi ? 'Chạy thử' : 'Run'}">⚡</button>
             <button type="button" class="btn btn-icon" style="height:24px;width:24px;font-size:11px" data-pin-act="list" title="${isVi ? 'Đổi công thức' : 'CFOP Sheet'}">📐</button>
+            <button type="button" class="btn btn-icon" style="height:24px;width:24px;font-size:12px" data-pin-act="toggle-collapse" title="${isVi ? 'Tạm ẩn (thu gọn)' : 'Minimize'}">▴</button>
             <button type="button" class="btn btn-icon" style="height:24px;width:24px" data-pin-act="unpin" title="${isVi ? 'Bỏ ghim' : 'Unpin'}">${ICONS.close}</button>
           </div>
         </div>
@@ -256,6 +276,12 @@ export class AppUI {
     this.pinnedAlgCardEl
       .querySelector('[data-pin-act="list"]')
       ?.addEventListener('click', () => this.openModalKind('cfop'));
+    this.pinnedAlgCardEl
+      .querySelector('[data-pin-act="toggle-collapse"]')
+      ?.addEventListener('click', () => {
+        this.pinnedAlgCollapsed = true;
+        this.renderPinnedAlgCard();
+      });
     this.pinnedAlgCardEl
       .querySelector('[data-pin-act="unpin"]')
       ?.addEventListener('click', () => this.setPinnedAlgId(null));
@@ -647,16 +673,6 @@ export class AppUI {
       })
       .join('');
 
-    const savedNotice = hasSavedSolve
-      ? `<div class="status-banner is-info" data-ref="saved-solve-banner" style="padding:5px 8px;font-size:11px">
-          💾 ${
-            isVi
-              ? 'Đã tạm lưu scramble & thời gian hiện tại — bấm ✕ để quay lại giải tiếp.'
-              : 'Current scramble & timer saved — press ✕ to resume your solve.'
-          }
-        </div>`
-      : '';
-
     const lockedNotice = state.lockedWrongMove
       ? `<div class="status-banner is-error">
           ${
@@ -683,7 +699,6 @@ export class AppUI {
           }">${ICONS.close}</button>
         </div>
       </div>
-      ${savedNotice}
       ${lockedNotice}
       <div class="setting-desc">${
         state.completed

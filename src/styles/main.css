@@ -1857,6 +1857,21 @@ html[data-theme='light'] .btn-danger {
   display: flex;
 }
 
+.pinned-alg-card.is-collapsed {
+  width: auto;
+  max-width: min(220px, calc(100% - 24px));
+  padding: 5px 10px;
+  border-radius: 999px;
+  gap: 6px;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.pinned-alg-card.is-collapsed:hover {
+  background: var(--surface-hover);
+  border-color: var(--accent);
+}
+
 .pinned-alg-diagram {
   flex: 0 0 auto;
   padding: 3px;
@@ -1925,6 +1940,12 @@ html[data-theme='light'] .btn-danger {
   .pinned-alg-diagram .cfop-diagram {
     width: 36px;
     height: 36px;
+  }
+  .pinned-alg-card.is-collapsed {
+    left: auto;
+    right: 8px;
+    width: auto;
+    padding: 5px 9px;
   }
 }
 
